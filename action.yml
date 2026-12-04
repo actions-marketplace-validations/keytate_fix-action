@@ -13,10 +13,10 @@ inputs:
     description: "Fail the job when a finding is at this tier or worse: broken, exposed or quantum. Empty never fails."
     default: ""
   sarif:
-    description: Upload findings to GitHub code scanning (needs security-events write; private repos need GitHub Code Security).
+    description: Upload findings to GitHub code scanning (needs security-events write; private repos also need actions read and GitHub Code Security). If the upload fails the job continues and the SARIF file is still in the artifact.
     default: "true"
   cbom-artifact:
-    description: Name of the artifact holding the CycloneDX CBOM and the findings JSON. Empty to skip.
+    description: Name of the artifact holding the CycloneDX CBOM, the SARIF file and the findings JSON. Empty to skip.
     default: keytate-cbom
   pr:
     description: Open or update fix pull requests with this workflow's token. Needs a license key.
@@ -71,7 +71,7 @@ runs:
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
 
     - if: inputs.sarif == 'true'
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@v4
       continue-on-error: true
       with:
         sarif_file: ${{ steps.scan.outputs.sarif-file }}
@@ -83,6 +83,7 @@ runs:
         name: ${{ inputs.cbom-artifact }}
         path: |
           ${{ steps.scan.outputs.cbom-file }}
+          ${{ steps.scan.outputs.sarif-file }}
           ${{ runner.temp }}/keytate-fix/keytate-findings.json
         if-no-files-found: error
 
