@@ -1,3 +1,84 @@
-# keytate-fix-action
+# Keytate Fix, self-hosted
 
-Built from [mvarley07/keytate-fix](https://github.com/mvarley07/keytate-fix) by `scripts/build-action.ts`. Do not edit by hand.
+Find weak and quantum-vulnerable cryptography in your repo, get a CycloneDX 1.6 CBOM, and apply safe fixes. Everything runs on your machine or your CI runner. No code leaves it.
+
+The same scanner, codemods and data-migration compatibility paths as the hosted Keytate Fix app.
+
+## 30-second quickstart
+
+**In GitHub Actions.** Add `.github/workflows/keytate-fix.yml`:
+
+```yaml
+name: keytate-fix
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write   # findings appear under Security > Code scanning
+jobs:
+  crypto:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mvarley07/keytate-fix-action@v0
+        with:
+          fail-on: broken    # fail the build on cryptography that is broken today
+```
+
+You get code-scanning alerts, a `keytate-cbom` artifact with the CBOM, and a grade in the job summary.
+
+**On your machine.**
+
+```sh
+npx -y github:mvarley07/keytate-fix-action scan
+```
+
+This prints findings ranked by risk and writes `keytate-cbom.json`. Once the package is published to npm, `npx keytate-fix scan` does the same.
+
+## Commands
+
+| Command | What it does | License |
+| --- | --- | --- |
+| `keytate-fix scan [path]` | Ranks findings, writes the CBOM, and optionally SARIF (`--sarif`) and a Markdown summary (`--summary`) | Free |
+| `keytate-fix fix [path]` | Applies the safe fixes to your working tree, with compatibility paths for existing data. Never commits; review with `git diff`. `--report fixes.md` writes each fix's Data migration notes | Required |
+| `keytate-fix pr` | Opens or updates one pull request per fix category with `GITHUB_TOKEN`. Never merges | Required |
+| `keytate-fix license [key]` | Shows what a key unlocks | Free |
+
+`--fail-on broken|exposed|quantum` gates CI. Exit codes: `0` ok, `1` a finding at or above `--fail-on`, `2` error, `3` license missing or invalid.
+
+## Fix pull requests from your own CI
+
+```yaml
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  security-events: write
+steps:
+  - uses: actions/checkout@v4
+  - uses: mvarley07/keytate-fix-action@v0
+    with:
+      pr: true
+      license: ${{ secrets.KEYTATE_FIX_LICENSE }}
+```
+
+PR mode uses the workflow's own token, on the default branch. Each format-changing PR opens with a Data migration section explaining how existing ciphertexts, signatures and keys keep working.
+
+## License keys
+
+Scanning and the CBOM are free. `fix` and `pr` need a key. Keys are checked offline against a public key built into the CLI: there is no network call and no phone-home.
+
+A key is one line, `KFX1.<payload>.<signature>`:
+
+- `payload` is base64url JSON: `{"v":1,"id":"lic_…","sub":"Acme Inc","owners":["acme"],"features":["fix","pr"],"iat":"2026-12-04","exp":"2027-12-04"}`
+  - `owners`: the GitHub users or orgs whose repositories the key covers (`"*"` for any).
+  - `features`: what it unlocks.
+  - `exp`: the last valid day, in UTC.
+- `signature` is the base64url Ed25519 signature of `KFX1.<payload>`.
+
+Pass the key as `KEYTATE_FIX_LICENSE` or `--license`. In Actions, store it as a secret.
+
+## Privacy
+
+- `scan` and `fix` make no network calls.
+- `pr` talks only to the GitHub API, with your token.
+- The SARIF upload and the CBOM artifact stay in your GitHub account.
