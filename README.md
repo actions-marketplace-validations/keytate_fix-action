@@ -13,6 +13,7 @@ name: keytate-fix
 on: [push, pull_request]
 permissions:
   contents: read
+  actions: read            # needed by the SARIF upload on private repos
   security-events: write   # findings appear under Security > Code scanning
 jobs:
   crypto:
@@ -24,7 +25,7 @@ jobs:
           fail-on: broken    # fail the build on cryptography that is broken today
 ```
 
-You get code-scanning alerts, a `keytate-cbom` artifact with the CBOM, and a grade in the job summary.
+You get code-scanning alerts, a `keytate-cbom` artifact with the CBOM, SARIF and findings JSON, and a grade in the job summary. Private repositories need GitHub Code Security for the alerts; without it the upload is skipped with a warning and everything else still runs.
 
 **On your machine.**
 
@@ -52,6 +53,7 @@ permissions:
   contents: write
   pull-requests: write
   issues: write
+  actions: read
   security-events: write
 steps:
   - uses: actions/checkout@v4
