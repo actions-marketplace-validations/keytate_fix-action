@@ -1,5 +1,5 @@
 name: Keytate Fix
-description: Find weak and quantum-vulnerable crypto, flag it in code scanning, attach a CBOM, open safe fix PRs. Runs on your runner.
+description: Post-quantum readiness in CI: flags classical TLS key exchange and broken ciphers, writes a CBOM, opens safe fix PRs.
 author: Keytate
 branding:
   icon: lock
@@ -22,8 +22,11 @@ inputs:
     description: Open or update fix pull requests with this workflow's token. Needs a license key.
     default: "false"
   categories:
-    description: "Only these fix categories in PR mode, comma separated: tls, pq-kex, weak-hash, weak-cipher, randomness, jwt, rsa-key-size."
+    description: "Only these fix categories in PR mode, comma separated: pq-key-exchange, weak-cipher (pq-kex is accepted as the old name of pq-key-exchange)."
     default: ""
+  advisory:
+    description: "Also list Advisory findings outside the post-quantum scope (weak hashes, randomness, TLS verification bypasses, JWT, RSA key sizes) in the CBOM, SARIF (as notes) and findings JSON. Informational only: never graded, never fixed, never fails the job."
+    default: "false"
   license:
     description: Keytate Fix license key (KFX1...). Needed for PR mode only. Store it as a secret.
     default: ""
@@ -57,13 +60,15 @@ runs:
       env:
         KF_PATH: ${{ inputs.path }}
         KF_FAIL_ON: ${{ inputs.fail-on }}
+        KF_ADVISORY: ${{ inputs.advisory }}
       run: |
         set +e
         out="$RUNNER_TEMP/keytate-fix"
         mkdir -p "$out"
         node "$GITHUB_ACTION_PATH/dist/keytate-fix.mjs" scan "$KF_PATH" \
           --cbom "$out/keytate-cbom.json" --sarif "$out/keytate.sarif" \
-          --summary "$GITHUB_STEP_SUMMARY" --json ${KF_FAIL_ON:+--fail-on "$KF_FAIL_ON"} > "$out/keytate-findings.json"
+          --summary "$GITHUB_STEP_SUMMARY" --json ${KF_FAIL_ON:+--fail-on "$KF_FAIL_ON"} \
+          $( [ "$KF_ADVISORY" = "true" ] && echo --advisory ) > "$out/keytate-findings.json"
         code=$?
         set -e
         if [ "$code" -ge 2 ]; then echo "::error::Keytate Fix scan failed (exit $code)"; exit "$code"; fi

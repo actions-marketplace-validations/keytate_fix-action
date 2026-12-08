@@ -8,8 +8,10 @@ Copyright (c) 2026 Keytate. All rights reserved.
    commercial use.
 
 2. Licensed features. The `fix` and `pr` commands, and the Action's `pr`
-   input, may be used only with a valid Keytate Fix license key, and only
-   for the repositories, features and period that key covers.
+   input, may be used only with a valid Keytate Fix license key. A key is
+   licensed per organization: it covers the repositories owned by the one
+   GitHub organization or user account it names, for the features and the
+   period (normally one year) it states.
 
 3. Restrictions. You may not remove, disable or work around the license
    check; you may not sell, sublicense or offer this software as a hosted

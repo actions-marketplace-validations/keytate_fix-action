@@ -1,8 +1,8 @@
 # Keytate Fix, self-hosted
 
-Find weak and quantum-vulnerable cryptography in your repo, get a CycloneDX 1.6 CBOM, and apply safe fixes. Everything runs on your machine or your CI runner. No code leaves it.
+Post-quantum readiness for your repo: find TLS key exchange pinned to classical groups and broken ciphers, inventory the RSA and elliptic-curve use in your code in a CycloneDX 1.6 CBOM, and apply safe fixes. Everything runs on your machine or your CI runner. No code leaves it.
 
-This release is built from the Keytate Fix engine as it was on December 3, 2026. The hosted Keytate Fix app has changed since, so its findings and fixes can differ from this release's. The hosted app's measured accuracy is at [keytate.com/fix/accuracy](https://keytate.com/fix/accuracy); those numbers do not cover this release.
+The same scanner, codemods and data-migration compatibility paths as the hosted Keytate Fix app.
 
 ## 30-second quickstart
 
@@ -33,7 +33,7 @@ You get code-scanning alerts, a `keytate-cbom` artifact with the CBOM, SARIF and
 npx -y github:keytate/fix-action scan
 ```
 
-This prints findings ranked by risk and writes `keytate-cbom.json`. Node 22 or later.
+This prints findings ranked by risk and writes `keytate-cbom.json`. Node 22 or later, the version the Action itself runs on.
 
 ## Action inputs
 
@@ -44,7 +44,8 @@ This prints findings ranked by risk and writes `keytate-cbom.json`. Node 22 or l
 | `sarif` | `true` | Upload findings to GitHub code scanning. Needs `security-events: write`; private repos also need `actions: read` and GitHub Code Security. If the upload fails the job continues and the SARIF file is still in the artifact. |
 | `cbom-artifact` | `keytate-cbom` | Name of the artifact holding the CBOM, the SARIF file and the findings JSON. Empty to skip. |
 | `pr` | `false` | Open or update fix pull requests with the workflow's token. Needs `license`. |
-| `categories` | empty | Only these fix categories in PR mode, comma separated: `tls`, `pq-kex`, `weak-hash`, `weak-cipher`, `randomness`, `jwt`, `rsa-key-size`. Empty means all. |
+| `categories` | empty | Only these fix categories in PR mode, comma separated: `pq-key-exchange`, `weak-cipher`. Empty means both. `pq-kex`, the old name of `pq-key-exchange`, still works. |
+| `advisory` | `false` | Also list Advisory findings, which are outside the post-quantum scope (weak hashes, randomness, TLS verification bypasses, JWT, RSA key sizes), in the CBOM, the findings JSON and SARIF (as notes). Informational only: never graded, never fixed, never fails the job. |
 | `license` | empty | Keytate Fix license key (`KFX1...`). PR mode only. Store it as a secret. |
 | `token` | `${{ github.token }}` | Token for PR mode. The workflow's `GITHUB_TOKEN` is enough with `contents`, `pull-requests` and `issues` write. |
 
@@ -68,9 +69,10 @@ This prints findings ranked by risk and writes `keytate-cbom.json`. Node 22 or l
 | Command | What it does | License |
 | --- | --- | --- |
 | `keytate-fix scan [path]` | Ranks findings, writes the CBOM, and optionally SARIF (`--sarif`) and a Markdown summary (`--summary`) | Free |
-| `keytate-fix fix [path]` | Applies the codemods to your working tree, with compatibility paths for existing data. Each change is parsed and re-scanned first; one that fails either check is left out and listed as needing a human. Never commits; review with `git diff`. `--report fixes.md` writes each fix's Data migration notes | Required |
+| `keytate-fix fix [path]` | Applies the safe fixes to your working tree. Never commits; review with `git diff`. Weak ciphers are never applied: `--report fixes.md` writes them as issues with the checked suggested change | Required |
 | `keytate-fix pr` | Opens or updates one pull request per fix category with `GITHUB_TOKEN`. Never merges | Required |
-| `keytate-fix license [key]` | Shows what a key unlocks | Free |
+| `keytate-fix report <pci-dss\|cnsa-2> [path]` | PCI DSS 12.3.3 cryptographic inventory or CNSA 2.0 post-quantum readiness report, as CSV and PDF (`--format`, `--out`). Status comes from your Keytate Fix PRs and issues when `GITHUB_TOKEN` and `--repo` are set; `--baseline old-cbom.json` marks what is gone as fixed. An automated inventory, not an audit or certification | Required |
+| `keytate-fix license [key]` | Shows what a key enables | Free |
 
 `--fail-on broken|exposed|quantum` gates CI. Exit codes: `0` ok, `1` a finding at or above `--fail-on`, `2` error, `3` license missing or invalid.
 
@@ -95,13 +97,15 @@ PR mode uses the workflow's own token, on the default branch. Each format-changi
 
 ## License keys
 
-Scanning and the CBOM are free. `fix` and `pr` need a key. Keys are checked offline against a public key built into the CLI: there is no network call and no phone-home.
+Scanning and the CBOM are free. `fix`, `pr` and `report` need a key. Keys are checked offline against a public key built into the CLI: there is no network call and no phone-home.
+
+Self-hosted is licensed per organization: one key per GitHub organization (or user account), covering every repository that owner has, for one year. Pricing starts at $4,990 a year. To buy a key, email hello@keytate.com.
 
 A key is one line, `KFX1.<payload>.<signature>`:
 
-- `payload` is base64url JSON: `{"v":1,"id":"lic_…","sub":"Acme Inc","owners":["acme"],"features":["fix","pr"],"iat":"2026-12-04","exp":"2027-12-04"}`
-  - `owners`: the GitHub users or orgs whose repositories the key covers (`"*"` for any).
-  - `features`: what it unlocks.
+- `payload` is base64url JSON: `{"v":1,"id":"lic_…","sub":"Acme Inc","owners":["acme"],"features":["fix","pr","report"],"iat":"2026-12-04","exp":"2027-12-04"}`
+  - `owners`: the GitHub organization (or user) the key is licensed to. It works on any repository that owner has, and on no other. A customer key names one owner.
+  - `features`: what it enables. Keys issued before compliance reports existed list `["fix","pr"]`; `fix` also enables `report`.
   - `exp`: the last valid day, in UTC.
 - `signature` is the base64url Ed25519 signature of `KFX1.<payload>`.
 
@@ -115,4 +119,4 @@ Pass the key as `KEYTATE_FIX_LICENSE` or `--license`. In Actions, store it as a 
 
 ## License
 
-Scanning and the CBOM are free for any use. `fix` and `pr` need a license key. Full terms in [LICENSE](LICENSE).
+Scanning and the CBOM are free for any use. `fix` and `pr` need a license key, one per GitHub organization. Full terms in [LICENSE](LICENSE).
