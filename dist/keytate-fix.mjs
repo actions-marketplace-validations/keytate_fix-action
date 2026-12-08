@@ -20326,6 +20326,8 @@ var init_confidence = __esm({
       // issues (2 clients, 7 not provably server-side). nginx (ssl_ecdh_curve is server-only), Caddy and Node are unchanged.
       // 2026-12-07, cross-file detection (`sides --full`): no measured Go PR changes (two unknowns became clients), so 24/24.
       // 2026-12-07, release accuracy-2026-12-07: scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
+      // 2026-12-08, release (manual): scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
+      // 2026-12-08, release (manual): scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
       "jwt:js": { prs: 3, ok: 2 },
       "pq-key-exchange:caddy": { prs: 3, ok: 3 },
       "pq-key-exchange:go": { prs: 24, ok: 24 },
