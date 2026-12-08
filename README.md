@@ -2,7 +2,7 @@
 
 Find weak and quantum-vulnerable cryptography in your repo, get a CycloneDX 1.6 CBOM, and apply safe fixes. Everything runs on your machine or your CI runner. No code leaves it.
 
-The same scanner, codemods and data-migration compatibility paths as the hosted Keytate Fix app.
+The same scanner, codemods and data-migration compatibility paths as the hosted Keytate Fix app. Measured accuracy, including what is not measured yet: [keytate.com/fix/accuracy](https://keytate.com/fix/accuracy).
 
 ## 30-second quickstart
 
@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: mvarley07/keytate-fix-action@v0
+      - uses: keytate/fix-action@v0
         with:
           fail-on: broken    # fail the build on cryptography that is broken today
 ```
@@ -30,10 +30,38 @@ You get code-scanning alerts, a `keytate-cbom` artifact with the CBOM, SARIF and
 **On your machine.**
 
 ```sh
-npx -y github:mvarley07/keytate-fix-action scan
+npx -y github:keytate/fix-action scan
 ```
 
-This prints findings ranked by risk and writes `keytate-cbom.json`. Once the package is published to npm, `npx keytate-fix scan` does the same.
+This prints findings ranked by risk and writes `keytate-cbom.json`. Node 22 or later.
+
+## Action inputs
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| `path` | `.` | Directory to scan. |
+| `fail-on` | empty | Fail the job when a finding is at this tier or worse: `broken`, `exposed` or `quantum`. Empty never fails. |
+| `sarif` | `true` | Upload findings to GitHub code scanning. Needs `security-events: write`; private repos also need `actions: read` and GitHub Code Security. If the upload fails the job continues and the SARIF file is still in the artifact. |
+| `cbom-artifact` | `keytate-cbom` | Name of the artifact holding the CBOM, the SARIF file and the findings JSON. Empty to skip. |
+| `pr` | `false` | Open or update fix pull requests with the workflow's token. Needs `license`. |
+| `categories` | empty | Only these fix categories in PR mode, comma separated: `tls`, `pq-kex`, `weak-hash`, `weak-cipher`, `randomness`, `jwt`, `rsa-key-size`. Empty means all. |
+| `license` | empty | Keytate Fix license key (`KFX1...`). PR mode only. Store it as a secret. |
+| `token` | `${{ github.token }}` | Token for PR mode. The workflow's `GITHUB_TOKEN` is enough with `contents`, `pull-requests` and `issues` write. |
+
+## Action outputs
+
+| Output | What it holds |
+| --- | --- |
+| `grade` | Repository grade, `A` to `F`. |
+| `findings` | Number of findings that are not informational. |
+| `sarif-file` | Path to the SARIF 2.1.0 file on the runner. |
+| `cbom-file` | Path to the CycloneDX 1.6 CBOM on the runner. |
+
+```yaml
+- id: keytate
+  uses: keytate/fix-action@v0
+- run: echo "Grade ${{ steps.keytate.outputs.grade }}, ${{ steps.keytate.outputs.findings }} findings"
+```
 
 ## Commands
 
@@ -57,7 +85,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v4
-  - uses: mvarley07/keytate-fix-action@v0
+  - uses: keytate/fix-action@v0
     with:
       pr: true
       license: ${{ secrets.KEYTATE_FIX_LICENSE }}
@@ -84,3 +112,7 @@ Pass the key as `KEYTATE_FIX_LICENSE` or `--license`. In Actions, store it as a 
 - `scan` and `fix` make no network calls.
 - `pr` talks only to the GitHub API, with your token.
 - The SARIF upload and the CBOM artifact stay in your GitHub account.
+
+## License
+
+Scanning and the CBOM are free for any use. `fix` and `pr` need a license key. Full terms in [LICENSE](LICENSE).

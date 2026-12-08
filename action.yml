@@ -1,9 +1,9 @@
 name: Keytate Fix
-description: Find weak and quantum-vulnerable crypto, report it to code scanning, attach a CBOM, and optionally open safe fix PRs. Runs on your runner; no code leaves it.
+description: Find weak and quantum-vulnerable crypto, flag it in code scanning, attach a CBOM, open safe fix PRs. Runs on your runner.
 author: Keytate
 branding:
   icon: lock
-  color: gray-dark
+  color: black
 
 inputs:
   path:
@@ -39,8 +39,10 @@ outputs:
     description: Number of findings that are not informational.
     value: ${{ steps.scan.outputs.findings }}
   sarif-file:
+    description: Path to the SARIF 2.1.0 file on the runner.
     value: ${{ steps.scan.outputs.sarif-file }}
   cbom-file:
+    description: Path to the CycloneDX 1.6 CBOM on the runner.
     value: ${{ steps.scan.outputs.cbom-file }}
 
 runs:
