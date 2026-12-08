@@ -10,1839 +10,6 @@ var __export = (target, all2) => {
     __defProp(target, name, { get: all2[name], enumerable: true });
 };
 
-// src/engine/rules/util.ts
-function* all(re, text) {
-  const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
-  let m;
-  while (m = g.exec(text)) {
-    yield m;
-    if (m[0].length === 0) g.lastIndex++;
-  }
-}
-function versionLt(a, b) {
-  const pa = a.replace(/^[^\d]*/, "").split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
-  const pb = b.split(".").map((x) => parseInt(x, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] ?? 0;
-    const y = pb[i] ?? 0;
-    if (x !== y) return x < y;
-  }
-  return false;
-}
-var codemod, issue, none, PASSWORD_MIGRATION;
-var init_util = __esm({
-  "src/engine/rules/util.ts"() {
-    "use strict";
-    codemod = (id) => ({ kind: "codemod", codemod: id });
-    issue = (reason) => ({ kind: "issue", reason });
-    none = { kind: "none" };
-    PASSWORD_MIGRATION = "Passwords cannot be re-hashed in bulk because the plaintexts are unknown, and the rehash has to happen in your login handler where the stored hash is written. Migrate on login: verify the password against the stored legacy hash; if it matches, hash it again with Argon2id (or bcrypt), store that with a version marker, and use it from then on. New accounts get the new hash directly. After a set period, force a password reset for accounts that never logged in, then delete the legacy check.";
-  }
-});
-
-// src/engine/rules/deps.ts
-import { posix } from "node:path";
-function parseLockfile(f) {
-  const name = posix.basename(f.path);
-  const out = [];
-  const add = (ecosystem, n, v) => n && v && out.push({ ecosystem, name: ecosystem === "pypi" ? n.toLowerCase().replace(/_/g, "-") : n, version: v, lockfile: f.path });
-  try {
-    if (name === "package-lock.json" || name === "npm-shrinkwrap.json") {
-      const j = JSON.parse(f.content);
-      if (j.packages) {
-        for (const [k, v] of Object.entries(j.packages)) {
-          const i = k.lastIndexOf("node_modules/");
-          if (i >= 0 && v.version) add("npm", k.slice(i + 13), v.version);
-        }
-      } else if (j.dependencies) {
-        const walk2 = (deps) => {
-          for (const [n, v] of Object.entries(deps)) {
-            if (v.version) add("npm", n, v.version);
-            if (v.dependencies) walk2(v.dependencies);
-          }
-        };
-        walk2(j.dependencies);
-      }
-    } else if (name === "yarn.lock") {
-      for (const m of all(/^"?((?:@[^@\s"/]+\/)?[^@\s",]+)@[^\n]*:\n(?:[ \t]+[^\n]*\n)*?[ \t]+version:?\s+"?([^"\s]+)"?/m, f.content)) add("npm", m[1], m[2]);
-    } else if (name === "pnpm-lock.yaml") {
-      for (const m of all(/^\s{2}['"]?\/?((?:@[^@/\s]+\/)?[^@\s'"/]+)@(\d[^:('"\s]*)/m, f.content)) add("npm", m[1], m[2]);
-    } else if (/^requirements[\w.-]*\.txt$/i.test(name)) {
-      for (const m of all(/^\s*([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?\s*==\s*([\w.]+)/m, f.content)) add("pypi", m[1], m[2]);
-    } else if (name === "poetry.lock") {
-      for (const m of all(/\[\[package\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nversion\s*=\s*"([^"]+)"/, f.content)) add("pypi", m[1], m[2]);
-    } else if (name === "Pipfile.lock") {
-      const j = JSON.parse(f.content);
-      for (const section of ["default", "develop"]) for (const [n, v] of Object.entries(j[section] ?? {})) if (v.version) add("pypi", n, v.version.replace(/^==/, ""));
-    } else if (name === "go.mod") {
-      for (const m of all(/^\s*(?:require\s+)?([\w.-]+\.[\w.-]+\/[^\s]+)\s+v(\d[^\s]*)/m, f.content)) add("golang", m[1], m[2]);
-    }
-  } catch {
-  }
-  return out;
-}
-function depRules({ file, facts }) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const d of facts.dependencies) {
-    if (d.lockfile !== file.path) continue;
-    for (const a of ADVISORIES) {
-      if (a.ecosystem !== d.ecosystem || a.name !== d.name) continue;
-      if (a.below && !versionLt(d.version, a.below)) continue;
-      const key = `${d.name}@${d.version}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const idx = file.content.indexOf(d.ecosystem === "npm" && file.path.endsWith(".json") ? `node_modules/${d.name}"` : d.name);
-      out.push({
-        ruleId: `dep.${d.ecosystem}.${d.name}`,
-        category: "dependency",
-        tier: a.tier,
-        severity: a.severity,
-        title: `${a.title} (${d.version} installed)`,
-        detail: a.detail,
-        offset: Math.max(0, idx),
-        match: key,
-        fix: a.below ? issue(`Upgrade ${d.name} to ${a.below} or later; dependency upgrades are left to your update tooling so lockfiles stay consistent.`) : a.tier === "quantum" ? none : issue(`Replace ${d.name}.`),
-        data: { name: d.name, version: d.version, ecosystem: d.ecosystem }
-      });
-    }
-  }
-  return out;
-}
-var ADVISORIES;
-var init_deps = __esm({
-  "src/engine/rules/deps.ts"() {
-    "use strict";
-    init_util();
-    ADVISORIES = [
-      { ecosystem: "npm", name: "jsonwebtoken", below: "9.0.0", tier: "exposed", severity: "high", title: "jsonwebtoken below 9.0.0", detail: "Versions before 9.0.0 accept insecure key types and algorithm combinations (CVE-2022-23539, CVE-2022-23540, CVE-2022-23541). Upgrade to 9.x." },
-      { ecosystem: "npm", name: "express-jwt", below: "6.0.0", tier: "exposed", severity: "high", title: "express-jwt below 6.0.0", detail: "Versions before 6.0.0 do not require an algorithms list (CVE-2020-15084)." },
-      { ecosystem: "npm", name: "crypto-js", below: "4.2.0", tier: "exposed", severity: "high", title: "crypto-js below 4.2.0", detail: "PBKDF2 defaults to SHA-1 with one iteration (CVE-2023-46233). crypto-js is also discontinued; prefer node:crypto or Web Crypto." },
-      { ecosystem: "npm", name: "node-forge", below: "1.3.0", tier: "broken", severity: "high", title: "node-forge below 1.3.0", detail: "RSA PKCS#1 v1.5 signature verification can be forged (CVE-2022-24771, CVE-2022-24772)." },
-      { ecosystem: "npm", name: "elliptic", below: "6.6.1", tier: "broken", severity: "high", title: "elliptic below 6.6.1", detail: "Several ECDSA and EdDSA signature verification flaws (CVE-2024-42459, CVE-2024-42460, CVE-2024-42461, CVE-2024-48948)." },
-      { ecosystem: "npm", name: "jsrsasign", below: "11.0.0", tier: "exposed", severity: "high", title: "jsrsasign below 11.0.0", detail: "RSA PKCS#1 v1.5 decryption is open to the Marvin timing attack (CVE-2024-21484). RSA-only: no post-quantum path." },
-      { ecosystem: "npm", name: "jose", below: "4.15.5", tier: "exposed", severity: "medium", title: "jose below 4.15.5", detail: "JWE decompression can be abused for denial of service (CVE-2024-28176)." },
-      { ecosystem: "npm", name: "bcrypt", below: "5.0.0", tier: "exposed", severity: "medium", title: "bcrypt below 5.0.0", detail: "Passwords with embedded NUL bytes are truncated (CVE-2020-7689)." },
-      { ecosystem: "npm", name: "node-rsa", below: null, tier: "quantum", severity: "low", title: "node-rsa (RSA only)", detail: "RSA-only library defaulting to PKCS#1 v1.5, with no post-quantum path. Plan a move to node:crypto." },
-      { ecosystem: "npm", name: "md5", below: null, tier: "exposed", severity: "low", title: "md5 package", detail: "A standalone MD5 implementation. Fine for checksums; never for security." },
-      { ecosystem: "pypi", name: "pycrypto", below: null, tier: "broken", severity: "high", title: "pycrypto (unmaintained)", detail: "Unmaintained since 2013 with a known heap overflow (CVE-2013-7459). Replace with pycryptodome or cryptography." },
-      { ecosystem: "pypi", name: "pyjwt", below: "2.4.0", tier: "exposed", severity: "high", title: "PyJWT below 2.4.0", detail: "Algorithm confusion with some key types (CVE-2022-29217). Upgrade to 2.4.0 or later." },
-      { ecosystem: "pypi", name: "python-jose", below: "3.4.0", tier: "exposed", severity: "high", title: "python-jose below 3.4.0", detail: "Algorithm confusion and JWE decompression issues (CVE-2024-33663, CVE-2024-33664)." },
-      { ecosystem: "pypi", name: "rsa", below: "4.7", tier: "exposed", severity: "medium", title: "rsa below 4.7", detail: "Bleichenbacher-style timing attack on decryption (CVE-2020-25658). RSA-only: no post-quantum path." },
-      { ecosystem: "pypi", name: "ecdsa", below: null, tier: "exposed", severity: "medium", title: "python-ecdsa", detail: "Vulnerable to the Minerva timing attack and the maintainers will not fix it (CVE-2024-23342). Use cryptography." },
-      { ecosystem: "pypi", name: "cryptography", below: "42.0.4", tier: "exposed", severity: "medium", title: "cryptography below 42.0.4", detail: "NULL dereference in PKCS#12 handling (CVE-2024-26130). Upgrade; newer releases also add ML-KEM support." },
-      { ecosystem: "golang", name: "github.com/dgrijalva/jwt-go", below: null, tier: "broken", severity: "high", title: "dgrijalva/jwt-go (archived)", detail: "Archived with an unfixed audience-check bypass (CVE-2020-26160). Move to github.com/golang-jwt/jwt/v5." },
-      { ecosystem: "golang", name: "github.com/golang-jwt/jwt/v4", below: "4.5.2", tier: "exposed", severity: "medium", title: "golang-jwt v4 below 4.5.2", detail: "Excessive memory allocation while parsing headers (CVE-2025-30204)." },
-      { ecosystem: "golang", name: "github.com/golang-jwt/jwt/v5", below: "5.2.2", tier: "exposed", severity: "medium", title: "golang-jwt v5 below 5.2.2", detail: "Excessive memory allocation while parsing headers (CVE-2025-30204)." },
-      { ecosystem: "golang", name: "golang.org/x/crypto", below: "0.35.0", tier: "exposed", severity: "medium", title: "golang.org/x/crypto below 0.35.0", detail: "SSH authorization bypass and denial of service fixes (CVE-2024-45337, CVE-2025-22869)." }
-    ];
-  }
-});
-
-// src/engine/types.ts
-var TIERS, TIER_LABEL, SEVERITIES;
-var init_types = __esm({
-  "src/engine/types.ts"() {
-    "use strict";
-    TIERS = ["broken", "exposed", "quantum"];
-    TIER_LABEL = {
-      broken: "Broken now",
-      exposed: "AI and implementation exposed",
-      quantum: "Quantum exposed"
-    };
-    SEVERITIES = ["critical", "high", "medium", "low", "info"];
-  }
-});
-
-// src/engine/cbom.ts
-import { randomUUID } from "node:crypto";
-function purl(d) {
-  const name = d.ecosystem === "npm" && d.name.startsWith("@") ? `%40${d.name.slice(1)}` : d.name;
-  return `pkg:${PURL_TYPE[d.ecosystem]}/${name}@${d.ecosystem === "golang" ? "v" : ""}${d.version}`;
-}
-function cryptoProperties(a) {
-  if (a.assetType === "protocol") {
-    return { assetType: "protocol", protocolProperties: { type: a.protocol?.type ?? "tls", ...a.protocol?.version ? { version: a.protocol.version } : {} } };
-  }
-  if (a.assetType === "related-crypto-material") {
-    return { assetType: "related-crypto-material", relatedCryptoMaterialProperties: { type: "private-key" } };
-  }
-  return {
-    assetType: "algorithm",
-    algorithmProperties: {
-      primitive: a.primitive ?? "unknown",
-      ...a.parameterSet ? { parameterSetIdentifier: a.parameterSet } : {},
-      ...a.mode ? { mode: a.mode } : {},
-      ...a.functions ? { cryptoFunctions: a.functions } : {},
-      ...a.classicalLevel != null ? { classicalSecurityLevel: a.classicalLevel } : {},
-      ...a.nistQuantumLevel != null ? { nistQuantumSecurityLevel: a.nistQuantumLevel } : {}
-    }
-  };
-}
-function buildCbom(opts) {
-  const byAsset = /* @__PURE__ */ new Map();
-  for (const f of opts.findings) {
-    if (!f.asset) continue;
-    const key = f.asset.name;
-    const entry = byAsset.get(key) ?? { asset: f.asset, findings: [] };
-    entry.findings.push(f);
-    byAsset.set(key, entry);
-  }
-  const cryptoComponents = [...byAsset.values()].map(({ asset, findings }) => {
-    const worst2 = TIERS.find((t) => findings.some((f) => f.tier === t)) ?? "quantum";
-    const maxScore = Math.max(...findings.map((f) => f.score));
-    const contexts = [...new Set(findings.flatMap((f) => f.contexts))];
-    return {
-      type: "cryptographic-asset",
-      "bom-ref": `crypto/${asset.assetType}/${slug(asset.name)}`,
-      name: asset.name,
-      cryptoProperties: cryptoProperties(asset),
-      evidence: {
-        occurrences: findings.map((f) => ({ location: f.file, line: f.line, additionalContext: f.ruleId }))
-      },
-      properties: [
-        { name: "keytate:tier", value: worst2 },
-        { name: "keytate:max-risk-score", value: String(maxScore) },
-        ...contexts.length ? [{ name: "keytate:protects", value: contexts.join(",") }] : []
-      ]
-    };
-  });
-  const libs = /* @__PURE__ */ new Map();
-  for (const d of opts.dependencies) if (CRYPTO_LIBS.has(d.name)) libs.set(purl(d), d);
-  const libraryComponents = [...libs.entries()].map(([p, d]) => ({
-    type: "library",
-    "bom-ref": p,
-    name: d.name,
-    version: d.version,
-    purl: p,
-    evidence: { occurrences: [{ location: d.lockfile }] }
-  }));
-  const rootRef = `repo/${slug(opts.repo)}`;
-  return {
-    $schema: "http://cyclonedx.org/schema/bom-1.6.schema.json",
-    bomFormat: "CycloneDX",
-    specVersion: "1.6",
-    serialNumber: `urn:uuid:${randomUUID()}`,
-    version: 1,
-    metadata: {
-      timestamp: (opts.timestamp ?? /* @__PURE__ */ new Date()).toISOString(),
-      tools: { components: [{ type: "application", name: TOOL.name, version: TOOL.version }] },
-      component: { type: "application", "bom-ref": rootRef, name: opts.repo, version: opts.commit.slice(0, 12) }
-    },
-    components: [...cryptoComponents, ...libraryComponents],
-    dependencies: [{ ref: rootRef, dependsOn: [...cryptoComponents.map((c) => c["bom-ref"]), ...libraryComponents.map((c) => c["bom-ref"])] }]
-  };
-}
-var TOOL, CRYPTO_LIBS, slug, PURL_TYPE;
-var init_cbom = __esm({
-  "src/engine/cbom.ts"() {
-    "use strict";
-    init_deps();
-    init_types();
-    TOOL = { name: "keytate-fix", version: "0.1.0" };
-    CRYPTO_LIBS = /* @__PURE__ */ new Set([
-      ...ADVISORIES.map((a) => a.name),
-      "bcrypt",
-      "bcryptjs",
-      "argon2",
-      "scrypt-js",
-      "tweetnacl",
-      "libsodium-wrappers",
-      "@noble/hashes",
-      "@noble/curves",
-      "@noble/post-quantum",
-      "node-jose",
-      "jwk-to-pem",
-      "jwks-rsa",
-      "openpgp",
-      "sshpk",
-      "selfsigned",
-      "@peculiar/webcrypto",
-      "pycryptodome",
-      "pycryptodomex",
-      "pynacl",
-      "passlib",
-      "argon2-cffi",
-      "bcrypt",
-      "pyopenssl",
-      "paramiko",
-      "authlib",
-      "itsdangerous",
-      "oqs",
-      "liboqs-python",
-      "golang.org/x/crypto",
-      "github.com/cloudflare/circl",
-      "github.com/open-quantum-safe/liboqs-go",
-      "filippo.io/age",
-      "github.com/lestrrat-go/jwx",
-      "github.com/lestrrat-go/jwx/v2",
-      "github.com/go-jose/go-jose/v4",
-      "gopkg.in/square/go-jose.v2"
-    ]);
-    slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-    PURL_TYPE = { npm: "npm", pypi: "pypi", golang: "golang" };
-  }
-});
-
-// src/engine/context.ts
-function dataContexts(path, around) {
-  const out = [];
-  for (const [ctx, re] of Object.entries(CONTEXT_PATTERNS)) {
-    if (re.test(path) || re.test(around)) out.push(ctx);
-  }
-  return out;
-}
-function hashUse(around) {
-  if (/usedforsecurity\s*=\s*False/.test(around)) return "non-security";
-  if (EXTERNAL.test(around)) return "integrity-external";
-  if (PASSWORD.test(around)) return "password";
-  if (SECURITY.test(around)) return "security";
-  if (NON_SECURITY.test(around)) return "non-security";
-  return "unknown";
-}
-function isTokenContext(around) {
-  return TOKEN_WORDS.test(around);
-}
-function looksLikeBrowser(path, code2) {
-  if (/^\s*['"]use client['"]/m.test(code2)) return true;
-  if (/(^|\/)(public|static|www|client|frontend|browser|components)\//i.test(path)) return true;
-  if (/\bwindow\.|\bdocument\.|\blocalStorage\b/.test(code2)) return true;
-  return false;
-}
-var CONTEXT_PATTERNS, PASSWORD, SECURITY, NON_SECURITY, EXTERNAL, TOKEN_WORDS;
-var init_context = __esm({
-  "src/engine/context.ts"() {
-    "use strict";
-    CONTEXT_PATTERNS = {
-      auth: /auth|login|logon|\bsign_?in\b|session|jwt|oauth|sso|password|passwd|credential|apikey|api_key|token|mfa|otp|2fa/i,
-      payments: /payment|billing|stripe|checkout|card|invoice|charge|paypal|braintree|refund|payout|wallet|iban|ledger/i,
-      pii: /\b(user|users|profile|customer|patient|member)s?\b|ssn|social_security|email|address|birth|dob|phone|passport|kyc|medical|health|gdpr|pii/i
-    };
-    PASSWORD = /pass(word|wd)?\b|pwd|passphrase|credential/i;
-    SECURITY = /token|sign|signature|verify|auth|session|secret|hmac|csrf|nonce|api_?key|otp|reset|nonce|cookie|webhook/i;
-    NON_SECURITY = /etag|cache|checksum|fingerprint|dedupe|dedup|content[-_]?hash|file_?hash|filename|gravatar|avatar|cache_?key|bucket|shard|partition|color|colour/i;
-    EXTERNAL = /x-hub-signature\b|x-twilio-signature|x-slack-signature|x-shopify-hmac|sendgrid|mailgun|aws4|oauth_signature|hmac-sha1|\bpartners?\b|third[- ]part(y|ies)|\boutgoing\b/i;
-    TOKEN_WORDS = /token|secret|password|passwd|pwd|key|nonce|salt|otp|pin|session|csrf|reset|invite|verification|verify|code|auth|api|uuid|guid|id\b|ident/i;
-  }
-});
-
-// src/engine/source.ts
-import { createHash } from "node:crypto";
-function stripComments(src2, lang) {
-  const s = SYNTAX[lang];
-  const out = src2.split("");
-  let i = 0;
-  const blank = (from, to) => {
-    for (let k = from; k < to && k < out.length; k++) if (out[k] !== "\n") out[k] = " ";
-  };
-  while (i < src2.length) {
-    const ch = src2[i];
-    if (s.triple && (src2.startsWith('"""', i) || src2.startsWith("'''", i))) {
-      const q = src2.slice(i, i + 3);
-      const end = src2.indexOf(q, i + 3);
-      i = end === -1 ? src2.length : end + 3;
-      continue;
-    }
-    if (s.quotes.includes(ch)) {
-      i = skipString(src2, i, ch, isVerbatim(s, src2, i));
-      continue;
-    }
-    const lc = s.line.find((m) => src2.startsWith(m, i));
-    if (lc) {
-      const end = src2.indexOf("\n", i);
-      const stop = end === -1 ? src2.length : end;
-      blank(i, stop);
-      i = stop;
-      continue;
-    }
-    if (s.block && src2.startsWith(s.block[0], i)) {
-      const end = src2.indexOf(s.block[1], i + s.block[0].length);
-      const stop = end === -1 ? src2.length : end + s.block[1].length;
-      blank(i, stop);
-      i = stop;
-      continue;
-    }
-    i++;
-  }
-  return out.join("");
-}
-function skipString(src2, i, q, verbatim = false) {
-  let k = i + 1;
-  if (verbatim) {
-    while (k < src2.length) {
-      if (src2[k] === q) {
-        if (src2[k + 1] === q) {
-          k += 2;
-          continue;
-        }
-        return k + 1;
-      }
-      k++;
-    }
-    return k;
-  }
-  while (k < src2.length) {
-    const c = src2[k];
-    if (c === "\\" && q !== "`") {
-      k += 2;
-      continue;
-    }
-    if (c === "\\" && q === "`") {
-      k += 2;
-      continue;
-    }
-    if (c === q) return k + 1;
-    if (c === "\n" && q !== "`") return k;
-    k++;
-  }
-  return k;
-}
-function matchBracket(src2, open2, lang) {
-  const s = SYNTAX[lang];
-  const stack = [];
-  let i = open2;
-  while (i < src2.length) {
-    const ch = src2[i];
-    if (s.triple && (src2.startsWith('"""', i) || src2.startsWith("'''", i))) {
-      const q = src2.slice(i, i + 3);
-      const end = src2.indexOf(q, i + 3);
-      i = end === -1 ? src2.length : end + 3;
-      continue;
-    }
-    if (s.quotes.includes(ch)) {
-      i = skipString(src2, i, ch, isVerbatim(s, src2, i));
-      continue;
-    }
-    const lc = s.line.find((m) => src2.startsWith(m, i));
-    if (lc) {
-      const end = src2.indexOf("\n", i);
-      i = end === -1 ? src2.length : end;
-      continue;
-    }
-    if (s.block && src2.startsWith(s.block[0], i)) {
-      const end = src2.indexOf(s.block[1], i + 2);
-      i = end === -1 ? src2.length : end + 2;
-      continue;
-    }
-    if (PAIRS[ch]) stack.push(PAIRS[ch]);
-    else if (ch === ")" || ch === "]" || ch === "}") {
-      if (stack.pop() !== ch) return -1;
-      if (stack.length === 0) return i;
-    }
-    i++;
-  }
-  return -1;
-}
-function splitArgs(src2, open2, close, lang) {
-  const args = [];
-  let start = open2 + 1;
-  let i = open2 + 1;
-  const s = SYNTAX[lang];
-  while (i < close) {
-    const ch = src2[i];
-    if (s.quotes.includes(ch)) {
-      i = skipString(src2, i, ch, isVerbatim(s, src2, i));
-      continue;
-    }
-    if (PAIRS[ch]) {
-      const m = matchBracket(src2, i, lang);
-      if (m === -1) return args;
-      i = m + 1;
-      continue;
-    }
-    if (ch === ",") {
-      args.push([start, i]);
-      start = i + 1;
-    }
-    i++;
-  }
-  if (src2.slice(start, close).trim()) args.push([start, close]);
-  return args;
-}
-function lineOf(src2, offset) {
-  let n = 1;
-  for (let i = 0; i < offset && i < src2.length; i++) if (src2.charCodeAt(i) === 10) n++;
-  return n;
-}
-function lineText(src2, line) {
-  return src2.split("\n")[line - 1] ?? "";
-}
-function window(src2, line, before = 6, after = 6) {
-  const lines7 = src2.split("\n");
-  return lines7.slice(Math.max(0, line - 1 - before), line + after).join("\n");
-}
-function isCryptoVocabulary(body) {
-  if (body.length > 300 || !/^[\w.:+!@/-]+$/.test(body)) return false;
-  return body.split(/[-_:.+!@/]+/).filter(Boolean).every((w) => CRYPTO_WORD.test(w));
-}
-function maskLine(line) {
-  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(line)) return line.replace(/\S.*$/, "[private key]");
-  if (/^\s*[A-Za-z0-9+/=_-]{40,}\s*$/.test(line)) return line.replace(/\S+/, "[redacted]");
-  return line.replace(/(["'`])((?:\\.|(?!\1).){8,}?)\1/g, (m, q, body) => isCryptoVocabulary(body) ? m : `${q}${"*".repeat(Math.min(8, body.length))}${q}`).replace(SECRET_SHAPES, "********");
-}
-function maskSnippet(line) {
-  const masked = maskLine(line);
-  const t = masked.trim();
-  return t.length > 200 ? `${t.slice(0, 197)}...` : t;
-}
-function fingerprint(...parts) {
-  return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 24);
-}
-var SYNTAX, isVerbatim, PAIRS, CRYPTO_WORD, SECRET_SHAPES, maskBlock;
-var init_source = __esm({
-  "src/engine/source.ts"() {
-    "use strict";
-    SYNTAX = {
-      js: { line: ["//"], block: ["/*", "*/"], quotes: ["'", '"', "`"], triple: false },
-      go: { line: ["//"], block: ["/*", "*/"], quotes: ['"', "`", "'"], triple: false },
-      python: { line: ["#"], block: null, quotes: ["'", '"'], triple: true },
-      java: { line: ["//"], block: ["/*", "*/"], quotes: ['"', "'"], triple: true },
-      csharp: { line: ["//"], block: ["/*", "*/"], quotes: ['"', "'"], triple: true, verbatim: true },
-      nginx: { line: ["#"], block: null, quotes: ["'", '"'], triple: false },
-      apache: { line: ["#"], block: null, quotes: ['"'], triple: false },
-      caddy: { line: ["#"], block: null, quotes: ['"', "`"], triple: false },
-      dockerfile: { line: ["#"], block: null, quotes: [], triple: false },
-      openssl: { line: ["#"], block: null, quotes: [], triple: false },
-      lockfile: { line: [], block: null, quotes: [], triple: false }
-    };
-    isVerbatim = (s, src2, i) => !!s.verbatim && src2[i] === '"' && (src2[i - 1] === "@" || src2[i - 1] === "$" && src2[i - 2] === "@");
-    PAIRS = { "(": ")", "[": "]", "{": "}" };
-    CRYPTO_WORD = /^(md5|sha\d*|aes\d*|des|des3|ede3?|rc4|ecb|gcm|cbc|ctr|ccm|hex|base64|base64url|utf-?8|ascii|latin1|binary|rsa|pss|ec|ecdsa|ecdhe?|ed25519|x25519|x25519mlkem768|mlkem768|prime256v1|secp\d+r1|p\d+|tls|tlsv1|ssl|sslv3|hs\d+|rs\d+|es\d+|ps\d+|none|auto|crypto|node|jsonwebtoken|jwt|pkcs\d*|spki|pem|der|chacha20|poly1305|aead|null|anull|enull|high|medium|low|export|psk|sha256|sha384|with|method|server|client|nopadding|pkcs\d*padding|oaepwithsha\d*andmgf1padding|hmacmd5|hmacsha\d*|tlsv1|\d+)$/i;
-    SECRET_SHAPES = /gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{10,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}/g;
-    maskBlock = (text) => text.split("\n").map(maskLine).join("\n");
-  }
-});
-
-// src/engine/facts.ts
-import { dirname, posix as posix2 } from "node:path";
-function nearest(map, path) {
-  let d = dirOf(path);
-  for (; ; ) {
-    if (d in map) return map[d];
-    if (d === "") return null;
-    const up = posix2.dirname(d);
-    d = up === "." ? "" : up;
-  }
-}
-function nodeMajorFromRange(range) {
-  const m = range.match(/(\d+)/);
-  return m ? Number(m[1]) : null;
-}
-function dotnetMajor(tfm) {
-  const core = tfm.match(/^net(?:coreapp)?(\d+)\.\d/i);
-  if (core) return Number(core[1]);
-  if (/^net(standard)?\d/i.test(tfm)) return 0;
-  return null;
-}
-function collectFacts(files, facts) {
-  const out = { nodeMajorByDir: {}, goMinorByDir: {}, dotnetByDir: {}, goJwtByDir: {}, caddyVersion: null, jwtAlgs: { js: [], python: [], go: [] }, dependencies: [] };
-  for (const f of facts) {
-    const dir = dirOf(f.path);
-    const name = posix2.basename(f.path);
-    if (name === "package.json") {
-      try {
-        const pkg = JSON.parse(f.content);
-        if (pkg.engines?.node) setMin(out.nodeMajorByDir, dir, nodeMajorFromRange(pkg.engines.node));
-      } catch {
-      }
-    } else if (name === ".nvmrc" || name === ".node-version") {
-      setMin(out.nodeMajorByDir, dir, nodeMajorFromRange(f.content.trim().replace(/^v/, "")));
-    } else if (name.endsWith(".csproj")) {
-      const tfm = f.content.match(/<TargetFrameworks?>\s*([^<]+)<\/TargetFrameworks?>/);
-      for (const t of tfm?.[1].split(";").map((x) => x.trim()).filter(Boolean) ?? []) setMin(out.dotnetByDir, dir, dotnetMajor(t));
-    } else if (name === "go.mod") {
-      const go = f.content.match(/^go\s+1\.(\d+)/m);
-      if (go) out.goMinorByDir[dir] = Number(go[1]);
-      const jwt = f.content.match(/github\.com\/golang-jwt\/jwt(\/v\d+)?/);
-      if (jwt) out.goJwtByDir[dir] = jwt[0];
-    }
-  }
-  for (const f of files) {
-    const dir = dirOf(f.path);
-    if (f.language === "dockerfile") {
-      for (const m of f.content.matchAll(/^\s*FROM\s+(?:--platform=\S+\s+)?(?:\S+\/)?node:(\d+)/gim)) setMin(out.nodeMajorByDir, dir, Number(m[1]));
-      const caddy = f.content.match(/^\s*FROM\s+(?:\S+\/)?caddy:(\d+\.\d+)/im);
-      if (caddy) out.caddyVersion = caddy[1];
-    } else if (f.language === "lockfile") {
-      out.dependencies.push(...parseLockfile(f));
-    } else if (f.language === "js") {
-      const code2 = stripComments(f.content, "js");
-      for (const m of code2.matchAll(/\balgorithm\s*:\s*['"]((?:HS|RS|ES|PS)\d{3}|EdDSA)['"]/g)) out.jwtAlgs.js.push(m[1]);
-    } else if (f.language === "python") {
-      const code2 = stripComments(f.content, "python");
-      for (const m of code2.matchAll(/\bjwt\.encode\s*\([^)]*algorithm\s*=\s*['"]((?:HS|RS|ES|PS)\d{3}|EdDSA)['"]/g)) out.jwtAlgs.python.push(m[1]);
-    } else if (f.language === "go") {
-      const code2 = stripComments(f.content, "go");
-      for (const m of code2.matchAll(/jwt\.SigningMethod((?:HS|RS|ES|PS)\d{3}|EdDSA)\b/g)) out.jwtAlgs.go.push(m[1]);
-    }
-  }
-  for (const k of ["js", "python", "go"]) out.jwtAlgs[k] = [...new Set(out.jwtAlgs[k])];
-  return out;
-}
-function singleJwtAlg(facts, lang) {
-  const algs = facts.jwtAlgs[lang];
-  return algs.length === 1 ? algs[0] : null;
-}
-var dirOf, setMin;
-var init_facts = __esm({
-  "src/engine/facts.ts"() {
-    "use strict";
-    init_deps();
-    init_source();
-    dirOf = (p) => {
-      const d = dirname(p);
-      return d === "." ? "" : d;
-    };
-    setMin = (map, dir, v) => {
-      if (v == null || Number.isNaN(v)) return;
-      map[dir] = dir in map ? Math.min(map[dir], v) : v;
-    };
-  }
-});
-
-// src/engine/files.ts
-import { lstat, readdir, readFile } from "node:fs/promises";
-import { basename, join, relative, sep } from "node:path";
-function isTestPath(path) {
-  return /(^|\/)(tests?|__tests__|spec|e2e)\//i.test(path) || /(^|\/)[\w.-]+\.Tests?\//.test(path) || /(_test\.go|\.(test|spec)\.[cm]?[jt]sx?|(^|\/)test_[^/]*\.py|_test\.py|conftest\.py|Tests?\.(java|cs))$/i.test(path);
-}
-function classifyPath(path) {
-  const name = basename(path);
-  if (LOCKFILES.has(name) || /^requirements[\w.-]*\.txt$/i.test(name)) return "lockfile";
-  if (FACT_FILES.has(name) || /\.csproj$/.test(name)) return "fact";
-  if (/\.d\.ts$|\.min\.js$/.test(name)) return null;
-  if (/\.(m?js|cjs|jsx|ts|tsx|mts|cts)$/.test(name)) return "js";
-  if (/\.py$/.test(name)) return "python";
-  if (/\.go$/.test(name)) return "go";
-  if (/\.java$/.test(name)) return "java";
-  if (/\.cs$/.test(name)) return "csharp";
-  if (/^Caddyfile([.-].*)?$|\.caddyfile$/i.test(name)) return "caddy";
-  if (/^(Dockerfile|Containerfile)([.-].*)?$|\.dockerfile$/i.test(name)) return "dockerfile";
-  if (/^openssl.*\.cnf$|\.cnf$/i.test(name)) return "openssl";
-  if (/^(httpd|apache2|ssl)\.conf$/.test(name)) return "apache";
-  if (/^nginx\.conf$/.test(name)) return "nginx";
-  if (/\.conf$/.test(name) || /(^|\/)(sites-available|sites-enabled|conf\.d|nginx)\//.test(path)) return "conf";
-  return null;
-}
-function classifyConf(content) {
-  if (/<VirtualHost|^\s*SSLEngine\b|^\s*SSLProtocol\b/m.test(content)) return "apache";
-  if (/^\s*ssl_\w+\s|^\s*server\s*\{|^\s*http\s*\{|^\s*listen\s+\d+/m.test(content)) return "nginx";
-  return null;
-}
-function scanBudget(rel) {
-  const parts = rel.split("/");
-  for (const p of parts.slice(0, -1)) if (SKIP_DIRS.has(p) || p.startsWith(".") && p !== ".github") return null;
-  const kind = classifyPath(rel);
-  if (!kind) return null;
-  if (kind !== "lockfile" && kind !== "fact" && isTestPath(rel)) return null;
-  return kind === "lockfile" ? LIMITS.maxLockfileBytes : LIMITS.maxFileBytes;
-}
-async function walkRepo(root) {
-  const files = [];
-  const facts = [];
-  let skipped = 0;
-  let total = 0;
-  let seen = 0;
-  async function visit(dir) {
-    let entries;
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const e of entries) {
-      if (seen >= LIMITS.maxFiles) return;
-      const abs = join(dir, e.name);
-      const st = await lstat(abs).catch(() => null);
-      if (!st || st.isSymbolicLink()) {
-        skipped++;
-        continue;
-      }
-      if (st.isDirectory()) {
-        if (SKIP_DIRS.has(e.name) || e.name.startsWith(".") && e.name !== ".github") continue;
-        await visit(abs);
-        continue;
-      }
-      if (!st.isFile()) continue;
-      const rel = relative(root, abs).split(sep).join("/");
-      const kind = classifyPath(rel);
-      if (!kind) continue;
-      seen++;
-      const cap = kind === "lockfile" ? LIMITS.maxLockfileBytes : LIMITS.maxFileBytes;
-      if (st.size > cap || total + st.size > LIMITS.maxTotalBytes) {
-        skipped++;
-        continue;
-      }
-      const buf = await readFile(abs);
-      if (buf.subarray(0, 8192).includes(0)) {
-        skipped++;
-        continue;
-      }
-      total += st.size;
-      const content = buf.toString("utf8");
-      if (kind === "fact") {
-        facts.push({ path: rel, content, language: "lockfile" });
-        continue;
-      }
-      if (basename(rel) === "go.mod") facts.push({ path: rel, content, language: "lockfile" });
-      const language = kind === "conf" ? classifyConf(content) : kind;
-      if (!language) continue;
-      if (language !== "lockfile" && isTestPath(rel)) continue;
-      files.push({ path: rel, content, language });
-    }
-  }
-  await visit(root);
-  return { files, facts, scanned: files.length, skipped };
-}
-var LIMITS, SKIP_DIRS, LOCKFILES, FACT_FILES;
-var init_files = __esm({
-  "src/engine/files.ts"() {
-    "use strict";
-    LIMITS = { maxFiles: 2e4, maxFileBytes: 512 * 1024, maxTotalBytes: 100 * 1024 * 1024, maxLockfileBytes: 8 * 1024 * 1024 };
-    SKIP_DIRS = /* @__PURE__ */ new Set([
-      "node_modules",
-      ".git",
-      "vendor",
-      "dist",
-      "build",
-      ".next",
-      "out",
-      "coverage",
-      "__pycache__",
-      ".venv",
-      "venv",
-      "env",
-      "site-packages",
-      "third_party",
-      "third-party",
-      "testdata",
-      "fixtures",
-      "__fixtures__",
-      "obj",
-      ".terraform",
-      "bower_components",
-      ".yarn",
-      ".pnpm-store",
-      "target"
-    ]);
-    LOCKFILES = /* @__PURE__ */ new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Pipfile.lock", "go.mod"]);
-    FACT_FILES = /* @__PURE__ */ new Set(["package.json", ".nvmrc", ".node-version", "go.mod"]);
-  }
-});
-
-// src/engine/assets.ts
-function weakCipherList(list) {
-  return list.split(/[:\s,]+/).filter((t) => t && !t.startsWith("!") && !t.startsWith("-") && WEAK_CIPHER_TOKEN.test(`:${t}:`));
-}
-function normTlsVersion(raw) {
-  const v = raw.trim();
-  if (/ssl/i.test(v)) return v.replace(/^ssl\s*v?/i, "SSLv").replace("SSL30", "SSLv3");
-  const m = v.replace(/^(tls\s*v?|tls)/i, "").replace("_", ".").match(/^(\d)(?:\.?(\d))?/);
-  return m ? `${m[1]}.${m[2] ?? "0"}` : v;
-}
-var hash, ASSET, WEAK_CIPHER_TOKEN, MOZILLA_INTERMEDIATE;
-var init_assets = __esm({
-  "src/engine/assets.ts"() {
-    "use strict";
-    hash = (name, q, parameterSet) => ({
-      name,
-      assetType: "algorithm",
-      primitive: "hash",
-      functions: ["digest"],
-      nistQuantumLevel: q,
-      parameterSet
-    });
-    ASSET = {
-      md5: hash("MD5", 0, "128"),
-      sha1: hash("SHA-1", 0, "160"),
-      hmacMd5: { name: "HMAC-MD5", assetType: "algorithm", primitive: "mac", functions: ["tag"], nistQuantumLevel: 0 },
-      hmacSha1: { name: "HMAC-SHA1", assetType: "algorithm", primitive: "mac", functions: ["tag"], nistQuantumLevel: 1 },
-      aesEcb: (bits) => ({ name: `AES-${bits}-ECB`, assetType: "algorithm", primitive: "block-cipher", mode: "ecb", parameterSet: String(bits), functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 }),
-      aesEcbAnySize: { name: "AES-ECB", assetType: "algorithm", primitive: "block-cipher", mode: "ecb", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
-      rc2: { name: "RC2", assetType: "algorithm", primitive: "block-cipher", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
-      aesUnknownIv: { name: "AES (EVP_BytesToKey, no IV)", assetType: "algorithm", primitive: "block-cipher", mode: "cbc", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
-      des: { name: "DES", assetType: "algorithm", primitive: "block-cipher", parameterSet: "56", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
-      tdes: { name: "3DES", assetType: "algorithm", primitive: "block-cipher", parameterSet: "168", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
-      rc4: { name: "RC4", assetType: "algorithm", primitive: "stream-cipher", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
-      blowfish: { name: "Blowfish", assetType: "algorithm", primitive: "block-cipher", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
-      prng: { name: "Non-cryptographic PRNG", assetType: "algorithm", primitive: "drbg", functions: ["generate"], nistQuantumLevel: 0 },
-      rsa: (bits) => ({ name: bits ? `RSA-${bits}` : "RSA", assetType: "algorithm", primitive: "pke", parameterSet: bits ? String(bits) : void 0, functions: ["keygen", "encrypt", "decrypt", "sign", "verify"], nistQuantumLevel: 0 }),
-      ecdsa: { name: "ECDSA", assetType: "algorithm", primitive: "signature", functions: ["sign", "verify"], nistQuantumLevel: 0 },
-      ecdh: { name: "ECDH", assetType: "algorithm", primitive: "key-agree", functions: ["keygen"], nistQuantumLevel: 0 },
-      eddsa: { name: "EdDSA", assetType: "algorithm", primitive: "signature", functions: ["sign", "verify"], nistQuantumLevel: 0 },
-      dsa: { name: "DSA", assetType: "algorithm", primitive: "signature", functions: ["sign", "verify"], nistQuantumLevel: 0 },
-      dh: { name: "DH", assetType: "algorithm", primitive: "key-agree", functions: ["keygen"], nistQuantumLevel: 0 },
-      x25519: { name: "X25519", assetType: "algorithm", primitive: "key-agree", parameterSet: "255", functions: ["keygen"], nistQuantumLevel: 0 },
-      hybridKex: { name: "X25519MLKEM768", assetType: "algorithm", primitive: "kem", parameterSet: "768", functions: ["encapsulate", "decapsulate"], nistQuantumLevel: 3 },
-      jwtNone: { name: "JWT alg none", assetType: "algorithm", primitive: "signature", functions: ["verify"], nistQuantumLevel: 0 },
-      jwtHmac: (alg = "HS256") => ({ name: `JWT ${alg}`, assetType: "algorithm", primitive: "mac", functions: ["tag"], nistQuantumLevel: 1 }),
-      jwtAsym: (alg) => ({ name: `JWT ${alg}`, assetType: "algorithm", primitive: "signature", functions: ["sign", "verify"], nistQuantumLevel: 0 }),
-      tls: (raw) => {
-        const version = normTlsVersion(raw);
-        return { name: version.startsWith("SSL") ? version : `TLS ${version}`, assetType: "protocol", protocol: { type: "tls", version }, nistQuantumLevel: 0 };
-      },
-      tlsCiphers: { name: "TLS cipher suite list", assetType: "protocol", protocol: { type: "tls" } },
-      tlsGroups: { name: "TLS key exchange groups", assetType: "protocol", protocol: { type: "tls" }, primitive: "key-agree", nistQuantumLevel: 0 },
-      certKey: { name: "TLS certificate key", assetType: "related-crypto-material", nistQuantumLevel: 0 }
-    };
-    WEAK_CIPHER_TOKEN = /(^|[:\s,_-])(RC4|DES|3DES|DES-CBC3|EDE3|MD5|NULL|EXPORT|EXP|aNULL|eNULL|ADH|AECDH|RC2|IDEA|SEED|PSK)(?=$|[:\s,_-])/i;
-    MOZILLA_INTERMEDIATE = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305";
-  }
-});
-
-// src/engine/rules/config.ts
-function tlsFinding(ruleId, offset, match, versions, fixId) {
-  return { ruleId, category: "tls", tier: "broken", severity: "high", title: `Legacy TLS enabled (${versions.join(", ")})`, detail: TLS_DETAIL, offset, match, fix: codemod(fixId), asset: ASSET.tls(versions[0]) };
-}
-function cipherFinding(ruleId, offset, match, weak, fixId) {
-  return { ruleId, category: "tls", tier: "broken", severity: "high", title: "Weak TLS cipher suites enabled", detail: `The cipher list enables ${weak.join(", ")}, which have practical attacks. The Mozilla intermediate list replaces it.`, offset, match, fix: codemod(fixId), asset: ASSET.tlsCiphers, data: { replacement: MOZILLA_INTERMEDIATE } };
-}
-function pqFinding(ruleId, offset, match, fixId, extra = "") {
-  return { ruleId, category: "pq-kex", tier: "quantum", severity: "medium", title: "TLS key exchange excludes X25519MLKEM768", detail: PQ_DETAIL + extra, offset, match, fix: codemod(fixId), asset: ASSET.tlsGroups };
-}
-function nginxRules({ code: code2 }) {
-  const out = [];
-  for (const m of all(/^[ \t]*ssl_protocols\s+([^;]+);/m, code2)) {
-    const legacy = m[1].trim().split(/\s+/).filter((v) => LEGACY.test(v));
-    if (legacy.length) out.push(tlsFinding("nginx.tls-protocols", m.index, m[0].trim(), legacy, "nginx.tls-protocols"));
-  }
-  for (const m of all(/^[ \t]*ssl_ciphers\s+['"]?([^;'"]+)['"]?\s*;/m, code2)) {
-    const weak = weakCipherList(m[1]);
-    if (weak.length) out.push(cipherFinding("nginx.tls-ciphers", m.index, m[0].trim(), weak, "nginx.tls-ciphers"));
-  }
-  for (const m of all(/^[ \t]*ssl_ecdh_curve\s+([^;]+);/m, code2)) {
-    const v = m[1].trim();
-    if (v === "auto" || /mlkem/i.test(v)) continue;
-    out.push(pqFinding("nginx.tls-no-hybrid-pq", m.index, m[0].trim(), "nginx.tls-hybrid-pq"));
-  }
-  for (const m of all(/^[ \t]*ssl_certificate\s+[^;]+;/m, code2)) out.push(certInventory("nginx.certificate", m.index, m[0].trim()));
-  return out;
-}
-function apacheRules({ code: code2 }) {
-  const out = [];
-  for (const m of all(/^[ \t]*SSLProtocol\s+(.+)$/m, code2)) {
-    const tokens = m[1].trim().split(/\s+/);
-    const all_ = tokens.some((t) => /^\+?all$/i.test(t));
-    const enabled = tokens.filter((t) => !t.startsWith("-")).map((t) => t.replace(/^\+/, ""));
-    const disabled = new Set(tokens.filter((t) => t.startsWith("-")).map((t) => t.slice(1).toLowerCase()));
-    const legacy = all_ ? ["TLSv1", "TLSv1.1"].filter((v) => !disabled.has(v.toLowerCase())) : enabled.filter((v) => LEGACY.test(v));
-    if (legacy.length) out.push(tlsFinding("apache.tls-protocols", m.index, m[0].trim(), legacy, "apache.tls-protocols"));
-  }
-  for (const m of all(/^[ \t]*SSLCipherSuite\s+(?:(?:SSL|TLSv1\.3)\s+)?['"]?([^'"\n]+)['"]?/m, code2)) {
-    const weak = weakCipherList(m[1]);
-    if (weak.length) out.push(cipherFinding("apache.tls-ciphers", m.index, m[0].trim(), weak, "apache.tls-ciphers"));
-  }
-  for (const m of all(/^[ \t]*SSLOpenSSLConfCmd\s+(?:Curves|Groups)\s+(\S+)/m, code2)) {
-    if (/mlkem/i.test(m[1])) continue;
-    out.push(pqFinding("apache.tls-no-hybrid-pq", m.index, m[0].trim(), "config.remove-line"));
-  }
-  for (const m of all(/^[ \t]*SSLCertificateFile\s+\S+/m, code2)) out.push(certInventory("apache.certificate", m.index, m[0].trim()));
-  return out;
-}
-function caddyRules({ code: code2, facts }) {
-  const out = [];
-  for (const m of all(/^[ \t]*protocols\s+(\S+)(?:\s+(\S+))?/m, code2)) {
-    if (LEGACY.test(m[1])) out.push(tlsFinding("caddy.tls-protocols", m.index, m[0].trim(), [m[1]], "caddy.tls-protocols"));
-  }
-  for (const m of all(/^[ \t]*ciphers\s+(.+)$/m, code2)) {
-    const weak = m[1].trim().split(/\s+/).filter((c) => /_RC4_|_3DES_|_CBC_SHA$/.test(c));
-    if (weak.length) out.push(cipherFinding("caddy.tls-ciphers", m.index, m[0].trim(), weak, "caddy.tls-ciphers"));
-  }
-  for (const m of all(/^[ \t]*curves\s+(.+)$/m, code2)) {
-    if (/x25519mlkem768/i.test(m[1])) continue;
-    const modern = facts.caddyVersion != null && !versionLt(facts.caddyVersion, "2.10");
-    out.push(pqFinding("caddy.tls-no-hybrid-pq", m.index, m[0].trim(), "caddy.tls-hybrid-pq", modern ? "" : " Caddy 2.10 and later enable it by default."));
-  }
-  return out;
-}
-function opensslRules({ code: code2 }) {
-  const out = [];
-  for (const m of all(/^[ \t]*MinProtocol\s*=\s*(SSLv3|TLSv1|TLSv1\.1)\s*$/m, code2)) out.push(tlsFinding("openssl.min-protocol", m.index, m[0].trim(), [m[1]], "openssl.min-protocol"));
-  for (const m of all(/^[ \t]*CipherString\s*=\s*.*@SECLEVEL=[01]\b.*$/m, code2)) {
-    out.push({ ruleId: "openssl.seclevel", category: "tls", tier: "broken", severity: "high", title: "OpenSSL security level lowered", detail: "SECLEVEL 0 or 1 re-enables SHA-1 signatures, small keys and legacy ciphers process-wide.", offset: m.index, match: m[0].trim(), fix: issue("Usually set to reach an old peer; confirm which peer before raising it."), asset: ASSET.tlsCiphers });
-  }
-  for (const m of all(/^[ \t]*(?:Groups|Curves)\s*=\s*(.+)$/m, code2)) {
-    if (/mlkem/i.test(m[1])) continue;
-    out.push(pqFinding("openssl.groups", m.index, m[0].trim(), "config.remove-line"));
-  }
-  return out;
-}
-function dockerfileRules({ code: code2 }) {
-  const out = [];
-  for (const m of all(/^\s*FROM\s+(?:--platform=\S+\s+)?(?:\S+\/)?node:(\d+)/im, code2)) {
-    const major = Number(m[1]);
-    if (major >= 24) continue;
-    out.push({ ruleId: "docker.node-no-pq", category: "pq-kex", tier: "quantum", severity: "low", title: `Node ${major} image cannot negotiate X25519MLKEM768`, detail: "Node 24 and later ship OpenSSL 3.5+, which offers hybrid post-quantum key exchange by default.", offset: m.index, match: m[0].trim(), fix: issue("Runtime upgrade; test the app on Node 24 first."), asset: ASSET.tlsGroups });
-  }
-  for (const m of all(/^\s*FROM\s+(?:--platform=\S+\s+)?(?:\S+\/)?golang:1\.(\d+)/im, code2)) {
-    const minor = Number(m[1]);
-    if (minor >= 24) continue;
-    out.push({ ruleId: "docker.go-no-pq", category: "pq-kex", tier: "quantum", severity: "low", title: `Go 1.${minor} image lacks X25519MLKEM768`, detail: "Go 1.24 and later enable hybrid post-quantum key exchange by default.", offset: m.index, match: m[0].trim(), fix: issue("Toolchain upgrade."), asset: ASSET.tlsGroups });
-  }
-  for (const m of all(/NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0/, code2)) {
-    out.push({ ruleId: "docker.tls-no-verify", category: "tls", tier: "broken", severity: "high", title: "TLS verification disabled for the whole container", detail: "NODE_TLS_REJECT_UNAUTHORIZED=0 disables certificate checks for every outbound connection.", offset: m.index, match: m[0], fix: issue("Supply the internal CA with NODE_EXTRA_CA_CERTS instead."), asset: ASSET.certKey });
-  }
-  for (const m of all(/--tls-min-v1\.[01]\b/, code2)) {
-    out.push({ ...tlsFinding("docker.node-tls-min", m.index, m[0], [m[0].slice(-3)], "config.tls-min-flag") });
-  }
-  for (const m of all(/\bopenssl\s+(?:genrsa\b[^\n&|;]*?\s(\d{3,4})\b|req\b[^\n&|;]*?-newkey\s+rsa:(\d{3,4})\b)/, code2)) {
-    const bits = Number(m[1] ?? m[2]);
-    if (bits >= 2048) continue;
-    out.push({ ruleId: "docker.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: "RSA keys under 2048 bits are below every current standard. Use 3072.", offset: m.index, match: m[0], fix: codemod("config.rsa-bits"), asset: ASSET.rsa(bits), data: { bits } });
-  }
-  return out;
-}
-function certInventory(ruleId, offset, match) {
-  return { ruleId, category: "asymmetric", tier: "quantum", severity: "info", title: "TLS certificate (RSA or ECDSA key)", detail: "Server certificates use RSA or ECDSA, which a large quantum computer breaks. Inventory item: post-quantum certificates are not yet issued by public CAs.", offset, match, fix: none, asset: ASSET.certKey };
-}
-var LEGACY, TLS_DETAIL, PQ_DETAIL;
-var init_config = __esm({
-  "src/engine/rules/config.ts"() {
-    "use strict";
-    init_assets();
-    init_util();
-    LEGACY = /^(SSLv2|SSLv3|TLSv1|TLSv1\.1|tls1\.0|tls1\.1)$/i;
-    TLS_DETAIL = "TLS 1.0 and 1.1 are deprecated (RFC 8996) and disallowed by NIST SP 800-52r2 and PCI DSS. Every browser from the last decade speaks TLS 1.2.";
-    PQ_DETAIL = "The key exchange groups are pinned to classical curves, which rules out X25519MLKEM768. Recorded traffic can be decrypted once a large quantum computer exists. Removing the pin lets the TLS library use its defaults, which include the hybrid group on OpenSSL 3.5+ (and stay classical, but working, on older builds).";
-  }
-});
-
-// src/engine/rules/hash.ts
-function weakHashFinding(opts) {
-  const { prefix: prefix2, offset, match, alg, hmac, around } = opts;
-  const name = alg === "md5" ? "MD5" : "SHA-1";
-  const use = hashUse(around);
-  const asset = hmac ? alg === "md5" ? ASSET.hmacMd5 : ASSET.hmacSha1 : alg === "md5" ? ASSET.md5 : ASSET.sha1;
-  const base = { category: "weak-hash", offset, match, asset, data: { alg, hmac } };
-  if (use === "non-security") {
-    return { ...base, ruleId: `${prefix2}.weak-hash.non-security`, tier: "exposed", severity: "info", title: `${name} used for a non-security purpose`, detail: "Fine for checksums and cache keys.", fix: none };
-  }
-  return {
-    ...base,
-    ruleId: hmac ? `${prefix2}.weak-hmac` : use === "password" ? `${prefix2}.weak-hash.password` : `${prefix2}.weak-hash`,
-    tier: hmac ? "exposed" : "broken",
-    severity: hmac ? "medium" : use === "password" ? "critical" : use === "security" ? "high" : "medium",
-    title: hmac ? `HMAC-${alg === "md5" ? "MD5" : "SHA1"} signature` : use === "password" ? `Passwords hashed with ${name}` : `${name} used for security`,
-    detail: hmac ? `HMAC with ${name} is deprecated by NIST. HMAC-SHA256 is the drop-in replacement when this code both creates and checks the signature.` : use === "password" ? `${name} is fast, so stolen password hashes crack quickly. ${opts.passwordFix}` : `${name} has practical collision attacks. Anything that relies on it to be unforgeable can be attacked today.`,
-    fix: use === "password" ? issue(PASSWORD_MIGRATION) : use === "integrity-external" ? issue("The digest format is defined by another service.") : use === "security" || hmac ? codemod(opts.codemodId) : issue("Could not tell what this hash protects. If the digest is stored, changing it needs a migration.")
-  };
-}
-var ASYMMETRIC_DETAIL;
-var init_hash = __esm({
-  "src/engine/rules/hash.ts"() {
-    "use strict";
-    init_assets();
-    init_context();
-    init_util();
-    ASYMMETRIC_DETAIL = "RSA and elliptic-curve cryptography will be broken by a large quantum computer. Inventory item: plan the move to ML-KEM and ML-DSA for whatever protects long-lived data.";
-  }
-});
-
-// src/engine/rules/csharp.ts
-function csharpRules({ file, code: code2 }) {
-  const out = [];
-  const src2 = file.content;
-  const around = (off, b = 6, a = 6) => window(src2, lineOf(src2, off), b, a);
-  const hash2 = (offset, match, alg, hmac) => out.push(weakHashFinding({ prefix: "csharp", offset, match, alg, hmac, around: around(offset), codemodId: "csharp.hash-upgrade", passwordFix: "Use Rfc2898DeriveBytes.Pbkdf2 with SHA-256 and 600,000 iterations, or ASP.NET Core Identity's PasswordHasher, and rehash on next login." }));
-  for (const m of all(/\b(MD5|SHA1)\.(?:Create|HashData|HashDataAsync)\s*\(/, code2)) hash2(m.index, m[0], m[1] === "MD5" ? "md5" : "sha1", false);
-  for (const m of all(/\bnew\s+(MD5CryptoServiceProvider|MD5Cng|SHA1CryptoServiceProvider|SHA1Managed|SHA1Cng)\s*\(/, code2)) hash2(m.index, m[0], m[1].startsWith("MD5") ? "md5" : "sha1", false);
-  for (const m of all(/\b(?:new\s+HMAC(MD5|SHA1)\s*\(|HMAC(MD5|SHA1)\.HashData\s*\()/, code2)) hash2(m.index, m[0], (m[1] ?? m[2]) === "MD5" ? "md5" : "sha1", true);
-  for (const m of all(/\bMode\s*=\s*CipherMode\.ECB\b/, code2)) {
-    const before = code2.slice(Math.max(0, m.index - 600), m.index);
-    if (LEGACY_FACTORY.test(before)) continue;
-    const isAes = AES_FACTORY.test(before);
-    out.push({
-      ruleId: "csharp.cipher-ecb",
-      category: "weak-cipher",
-      tier: "broken",
-      severity: "high",
-      title: "AES in ECB mode",
-      detail: "ECB encrypts equal blocks to equal ciphertext, so patterns in the data show through, and nothing detects tampering. Use AesGcm with a random 12-byte nonce.",
-      offset: m.index,
-      match: m[0],
-      fix: isAes ? codemod("csharp.cipher-gcm") : issue("Could not find which cipher object is set to ECB."),
-      asset: ASSET.aesEcbAnySize
-    });
-  }
-  for (const m of all(/\.(EncryptEcb|DecryptEcb)\s*\(/, code2)) {
-    out.push({ ruleId: "csharp.cipher-ecb-oneshot", category: "weak-cipher", tier: "broken", severity: "high", title: `${m[1]} uses ECB mode`, detail: "ECB encrypts equal blocks to equal ciphertext and nothing detects tampering. Use AesGcm.", offset: m.index, match: m[0], fix: issue("The one-shot ECB API carries no nonce or tag, so the ciphertext format must change; needs a re-encryption plan."), asset: ASSET.aesEcbAnySize });
-  }
-  for (const m of all(LEGACY_FACTORY, code2)) {
-    const name = m[1] ?? m[2];
-    const asset = name.startsWith("Triple") ? ASSET.tdes : name.startsWith("RC2") ? ASSET.rc2 : ASSET.des;
-    out.push({ ruleId: "csharp.legacy-cipher", category: "weak-cipher", tier: "broken", severity: "high", title: `${asset.name} encryption`, detail: `${asset.name} is retired with practical attacks. Use AesGcm.`, offset: m.index, match: m[0], fix: issue("The key is not an AES key, so moving to AES-GCM needs a new key and a re-encryption plan for stored data."), asset });
-  }
-  for (const m of all(PROTOCOL_CHAIN, code2)) {
-    const members = [...m[0].matchAll(/\.(\w+)/g)].map((x) => x[1]);
-    const weak = members.filter((x) => WEAK_MEMBERS.has(x));
-    if (!weak.length) continue;
-    out.push({
-      ruleId: "csharp.tls-protocols",
-      category: "tls",
-      tier: "broken",
-      severity: "high",
-      title: `${m[1]} allows ${weak.map((w) => w === "Default" ? "Default (SSL 3 and TLS 1.0)" : w).join(", ")}`,
-      detail: "TLS 1.0, 1.1 and SSL are deprecated (RFC 8996) and disallowed by NIST SP 800-52r2. Allow TLS 1.2 and 1.3 only.",
-      offset: m.index,
-      match: m[0],
-      fix: codemod("csharp.tls-protocols"),
-      asset: ASSET.tls(MEMBER_VERSION[weak[0]])
-    });
-  }
-  for (const m of all(/\b(?:RSA\.Create|new\s+RSACryptoServiceProvider)\s*\(\s*(\d*)\s*\)|\bKeySize\s*=\s*(\d+)\s*;/, code2)) {
-    const bits = Number(m[1] || m[2]) || void 0;
-    if (m[2] !== void 0 && !/rsa/i.test(around(m.index, 3, 0))) continue;
-    if (bits && bits < 2048) out.push({ ruleId: "csharp.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: "RSA keys under 2048 bits are below every current standard. New keys should be 3072 bits.", offset: m.index, match: m[0], fix: codemod("csharp.rsa-key-size"), asset: ASSET.rsa(bits), data: { bits } });
-    if (m[2] === void 0) out.push(inventory(m.index, m[0], ASSET.rsa(bits), "RSA key"));
-  }
-  const inv = [
-    [/\bECDsa\.Create\s*\(/, ASSET.ecdsa, "ECDSA key"],
-    [/\bECDiffieHellman\.Create\s*\(/, ASSET.ecdh, "ECDH key agreement"],
-    [/\bDSA\.Create\s*\(/, ASSET.dsa, "DSA key"]
-  ];
-  for (const [re, asset, title] of inv) for (const m of all(re, code2)) out.push(inventory(m.index, m[0], asset, title));
-  return out;
-  function inventory(offset, match, asset, title) {
-    return { ruleId: "csharp.asymmetric", category: "asymmetric", tier: "quantum", severity: "low", title, detail: ASYMMETRIC_DETAIL, offset, match, fix: none, asset };
-  }
-}
-var WEAK_MEMBERS, MEMBER_VERSION, AES_FACTORY, LEGACY_FACTORY, PROTOCOL_CHAIN;
-var init_csharp = __esm({
-  "src/engine/rules/csharp.ts"() {
-    "use strict";
-    init_assets();
-    init_source();
-    init_hash();
-    init_util();
-    WEAK_MEMBERS = /* @__PURE__ */ new Set(["Ssl2", "Ssl3", "Tls", "Tls11", "Default"]);
-    MEMBER_VERSION = { Ssl2: "SSLv2", Ssl3: "SSLv3", Tls: "1.0", Tls11: "1.1", Default: "1.0" };
-    AES_FACTORY = /\bnew\s+(?:AesManaged|AesCryptoServiceProvider|RijndaelManaged)\b|\bAes\.Create\s*\(/;
-    LEGACY_FACTORY = /\b(?:new\s+(DESCryptoServiceProvider|TripleDESCryptoServiceProvider|RC2CryptoServiceProvider)\s*\(|(DES|TripleDES|RC2)\.Create\s*\()/;
-    PROTOCOL_CHAIN = /\b(SslProtocols|SecurityProtocolType)\.\w+(?:\s*\|\s*(?:SslProtocols|SecurityProtocolType)\.\w+)*/;
-  }
-});
-
-// src/engine/rules/go.ts
-function goRules({ file, code: code2, facts }) {
-  const out = [];
-  const src2 = file.content;
-  const around = (off, b = 6, a = 6) => window(src2, lineOf(src2, off), b, a);
-  const goMinor = nearest(facts.goMinorByDir, file.path);
-  const jwtModule = nearest(facts.goJwtByDir, file.path);
-  const imports = (path) => new RegExp(`"${path}"`).test(code2);
-  for (const alg of ["md5", "sha1"]) {
-    if (!imports(`crypto/${alg}`)) continue;
-    for (const m of all(new RegExp(`\\b${alg}\\.(Sum|New)\\b`), code2)) {
-      const line = src2.split("\n")[lineOf(src2, m.index) - 1] ?? "";
-      const isHmac = /hmac\.New\s*\(/.test(line);
-      const use = hashUse(around(m.index));
-      const asset = isHmac ? alg === "md5" ? ASSET.hmacMd5 : ASSET.hmacSha1 : alg === "md5" ? ASSET.md5 : ASSET.sha1;
-      const base = { category: "weak-hash", offset: m.index, match: m[0], asset, data: { alg, hmac: isHmac } };
-      if (use === "non-security") {
-        out.push({ ...base, ruleId: "go.weak-hash.non-security", tier: "exposed", severity: "info", title: `${alg.toUpperCase()} used for a non-security purpose`, detail: "Fine for checksums and cache keys.", fix: none });
-        continue;
-      }
-      out.push({
-        ...base,
-        ruleId: isHmac ? "go.weak-hmac" : use === "password" ? "go.weak-hash.password" : "go.weak-hash",
-        tier: isHmac ? "exposed" : "broken",
-        severity: isHmac ? "medium" : use === "password" ? "critical" : use === "security" ? "high" : "medium",
-        title: isHmac ? `HMAC-${alg.toUpperCase()} signature` : use === "password" ? `Passwords hashed with ${alg.toUpperCase()}` : `${alg.toUpperCase()} used for security`,
-        detail: isHmac ? `HMAC with ${alg.toUpperCase()} is deprecated by NIST. HMAC-SHA256 is the drop-in replacement when this code both creates and checks the signature.` : use === "password" ? `${alg.toUpperCase()} is fast, so stolen password hashes crack quickly. Use golang.org/x/crypto/argon2 or bcrypt and rehash on next login.` : `${alg.toUpperCase()} has practical collision attacks. Anything that relies on it to be unforgeable can be attacked today.`,
-        fix: use === "password" ? issue(PASSWORD_MIGRATION) : use === "integrity-external" ? issue("The digest format is defined by another service.") : use === "security" || isHmac ? codemod("go.hash-upgrade") : issue("Could not tell what this hash protects. If the digest is stored, changing it needs a migration.")
-      });
-    }
-  }
-  if (imports("math/rand") || imports("math/rand/v2")) {
-    for (const m of all(/\brand\.(Intn|Int63|Int31n|Int|Read|Uint64|IntN|N)\s*\(/, code2)) {
-      if (!isTokenContext(around(m.index, 6, 2))) continue;
-      out.push({ ruleId: "go.math-rand-secret", category: "randomness", tier: "exposed", severity: "high", title: "math/rand used for a token or secret", detail: "math/rand is predictable. Tokens and keys need crypto/rand (rand.Read or rand.Text in Go 1.24+).", offset: m.index, match: m[0], fix: issue("Switching packages changes the API (crypto/rand returns errors); needs a manual rewrite."), asset: ASSET.prng });
-    }
-  }
-  for (const m of all(/\bMinVersion\s*:\s*tls\.Version(SSL30|TLS10|TLS11)\b/, code2)) {
-    const v = { SSL30: "SSLv3", TLS10: "1.0", TLS11: "1.1" }[m[1]] ?? m[1];
-    out.push({ ruleId: "go.tls-min-version", category: "tls", tier: "broken", severity: "high", title: `TLS minimum version set to ${v}`, detail: "TLS 1.0 and 1.1 are deprecated (RFC 8996) and disallowed by NIST SP 800-52r2. Set MinVersion to tls.VersionTLS12.", offset: m.index, match: m[0], fix: codemod("go.tls-min-version"), asset: ASSET.tls(v) });
-  }
-  for (const m of all(/\bInsecureSkipVerify\s*:\s*true\b/, code2)) {
-    out.push({ ruleId: "go.tls-no-verify", category: "tls", tier: "broken", severity: "high", title: "TLS certificate verification disabled", detail: "InsecureSkipVerify lets anyone on the network path impersonate the server. Load the right CA into RootCAs instead.", offset: m.index, match: m[0], fix: issue("Re-enabling verification needs the right CA pool."), asset: ASSET.certKey });
-  }
-  for (const m of all(/\bCipherSuites\s*:\s*\[\]uint16\s*\{/, code2)) {
-    const open2 = m.index + m[0].length - 1;
-    const close = matchBracket(code2, open2, "go");
-    if (close < 0) continue;
-    const weak = code2.slice(open2 + 1, close).split(",").map((s) => s.trim()).filter((s) => WEAK_GO_SUITE.test(s));
-    if (!weak.length) continue;
-    out.push({ ruleId: "go.tls-weak-ciphers", category: "tls", tier: "broken", severity: "high", title: "Weak TLS cipher suites enabled", detail: `CipherSuites enables ${weak.join(", ")}. These have practical attacks.`, offset: m.index, match: m[0], fix: codemod("go.tls-ciphers"), asset: ASSET.tlsCiphers });
-  }
-  for (const m of all(/\bCurvePreferences\s*:\s*\[\]tls\.CurveID\s*\{/, code2)) {
-    const open2 = m.index + m[0].length - 1;
-    const close = matchBracket(code2, open2, "go");
-    if (close < 0) continue;
-    if (/X25519MLKEM768/.test(code2.slice(open2, close))) continue;
-    out.push({
-      ruleId: "go.tls-no-hybrid-pq",
-      category: "pq-kex",
-      tier: "quantum",
-      severity: "medium",
-      title: "TLS key exchange excludes X25519MLKEM768",
-      detail: goMinor != null && goMinor >= 24 ? "CurvePreferences lists only classical curves, which turns off the hybrid post-quantum group Go 1.24+ would otherwise use. Recorded traffic can be decrypted once a large quantum computer exists." : "CurvePreferences lists only classical curves. Go 1.24 added X25519MLKEM768; removing the explicit list lets Go use its defaults, which include it on 1.24+.",
-      offset: m.index,
-      match: m[0],
-      fix: codemod("go.tls-hybrid-pq"),
-      asset: ASSET.tlsGroups,
-      data: { goMinor: goMinor ?? 0 }
-    });
-  }
-  for (const m of all(/tlsmlkem\s*=\s*0/, code2)) {
-    out.push({ ruleId: "go.godebug-no-mlkem", category: "pq-kex", tier: "quantum", severity: "medium", title: "Hybrid post-quantum key exchange disabled by GODEBUG", detail: "tlsmlkem=0 turns off X25519MLKEM768.", offset: m.index, match: m[0], fix: issue("Usually set to work around a middlebox; confirm before removing."), asset: ASSET.tlsGroups });
-  }
-  for (const m of all(/\b(des\.NewCipher|des\.NewTripleDESCipher|rc4\.NewCipher|blowfish\.NewCipher)\s*\(/, code2)) {
-    const asset = m[1].startsWith("rc4") ? ASSET.rc4 : m[1].includes("Triple") ? ASSET.tdes : m[1].startsWith("blowfish") ? ASSET.blowfish : ASSET.des;
-    out.push({ ruleId: "go.legacy-cipher", category: "weak-cipher", tier: "broken", severity: "high", title: `${asset.name} encryption`, detail: `${asset.name} is retired with practical attacks. Use AES-256-GCM (cipher.NewGCM).`, offset: m.index, match: m[0], fix: issue("Changing the cipher changes the ciphertext format; stored data needs a migration plan."), asset });
-  }
-  for (const m of all(/\brsa\.GenerateKey\s*\(/, code2)) {
-    const open2 = m.index + m[0].length - 1;
-    const close = matchBracket(code2, open2, "go");
-    const args = close > 0 ? splitArgs(code2, open2, close, "go") : [];
-    const bits = args[1] ? Number(code2.slice(args[1][0], args[1][1]).trim()) : NaN;
-    if (Number.isFinite(bits) && bits < 2048) {
-      out.push({ ruleId: "go.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: "RSA keys under 2048 bits are below every current standard (Go 1.24 refuses them by default). New keys should be 3072 bits.", offset: m.index, match: m[0] + bits, fix: codemod("go.rsa-key-size"), asset: ASSET.rsa(bits), data: { bits } });
-    }
-    out.push(inventory("go.asymmetric-keygen", m.index, m[0], ASSET.rsa(Number.isFinite(bits) ? bits : void 0), "RSA key generation"));
-  }
-  const inv = [
-    [/\becdsa\.(?:GenerateKey|Sign|SignASN1)\s*\(/, ASSET.ecdsa, "ECDSA keys or signatures"],
-    [/\becdh\.(?:P256|P384|P521|X25519)\s*\(\s*\)/, ASSET.ecdh, "ECDH key agreement"],
-    [/\brsa\.(?:SignPKCS1v15|SignPSS|EncryptPKCS1v15|EncryptOAEP)\s*\(/, ASSET.rsa(), "RSA encryption or signature"],
-    [/\bed25519\.GenerateKey\s*\(/, ASSET.eddsa, "Ed25519 signing key"],
-    [/\btls\.LoadX509KeyPair\s*\(/, ASSET.certKey, "TLS certificate key"],
-    [/jwt\.SigningMethod(?:RS|ES|PS)\d{3}\b/, ASSET.jwtAsym("RS/ES"), "JWT signed with an RSA or EC key"]
-  ];
-  for (const [re, asset, title] of inv) for (const m of all(re, code2)) out.push(inventory("go.asymmetric", m.index, m[0], asset, title));
-  if (/"github\.com\/(?:golang-jwt\/jwt|dgrijalva\/jwt-go)(?:\/v\d+)?"/.test(code2)) {
-    for (const m of all(/\bjwt\.SigningMethodNone\b|\bjwt\.UnsafeAllowNoneSignatureType\b/, code2)) {
-      out.push({ ruleId: "go.jwt-alg-none", category: "jwt", tier: "broken", severity: "critical", title: "JWT accepts alg none", detail: "Accepting none lets anyone forge a token.", offset: m.index, match: m[0], fix: issue("Remove the none signing method and the unsafe constant."), asset: ASSET.jwtNone });
-    }
-    for (const m of all(/\bjwt\.(Parse|ParseWithClaims)\s*\(/, code2)) {
-      const open2 = m.index + m[0].length - 1;
-      const close = matchBracket(code2, open2, "go");
-      if (close < 0) continue;
-      const call = code2.slice(open2, close + 1);
-      if (/WithValidMethods/.test(call)) continue;
-      const keyfuncChecksMethod = /SigningMethod(HMAC|RSA|ECDSA|Ed25519)\b/.exec(call);
-      const signAlg = singleJwtAlg(facts, "go");
-      const alg = signAlg && (!keyfuncChecksMethod || keyfuncChecksMethod[1] === "HMAC" && signAlg.startsWith("HS") || keyfuncChecksMethod[1] === "RSA" && /^(RS|PS)/.test(signAlg) || keyfuncChecksMethod[1] === "ECDSA" && signAlg.startsWith("ES")) ? signAlg : null;
-      const v5 = jwtModule === "github.com/golang-jwt/jwt/v5";
-      out.push({
-        ruleId: "go.jwt-unpinned",
-        category: "jwt",
-        tier: "exposed",
-        severity: keyfuncChecksMethod ? "medium" : "high",
-        title: "JWT parsed without jwt.WithValidMethods",
-        detail: keyfuncChecksMethod ? "The key function checks the method family, but not the exact algorithm. jwt.WithValidMethods pins it and survives future edits to the key function." : "The parser trusts the algorithm named in the token header, which enables algorithm-confusion attacks. Pin the algorithm with jwt.WithValidMethods.",
-        offset: m.index,
-        match: m[0],
-        fix: alg && v5 ? codemod("go.jwt-pin") : issue(v5 ? "Could not tell which single algorithm the app signs with." : "jwt.WithValidMethods needs golang-jwt v5; upgrade first."),
-        asset: alg ? ASSET.jwtHmac(alg) : void 0,
-        data: { alg: alg ?? "" }
-      });
-    }
-  }
-  return out;
-  function inventory(ruleId, offset, match, asset, title) {
-    return { ruleId, category: "asymmetric", tier: "quantum", severity: "low", title, detail: "RSA and elliptic-curve cryptography will be broken by a large quantum computer. Inventory item: Go 1.24+ ships crypto/mlkem for key exchange; plan the move for whatever protects long-lived data.", offset, match, fix: none, asset };
-  }
-}
-var WEAK_GO_SUITE;
-var init_go = __esm({
-  "src/engine/rules/go.ts"() {
-    "use strict";
-    init_assets();
-    init_context();
-    init_facts();
-    init_source();
-    init_util();
-    WEAK_GO_SUITE = /_RC4_|_3DES_|_DES_|_NULL_|_EXPORT_/;
-  }
-});
-
-// src/engine/rules/java.ts
-function javaRules({ file, code: code2 }) {
-  const out = [];
-  const src2 = file.content;
-  const around = (off, b = 6, a = 6) => window(src2, lineOf(src2, off), b, a);
-  for (const m of all(/\bCipher\.getInstance\s*\(\s*"([^"]+)"/, code2)) {
-    const [alg = "", mode] = m[1].toUpperCase().split("/");
-    if (alg === "RSA" || alg.startsWith("ECIES")) {
-      out.push(inventory(m.index, m[0], alg === "RSA" ? ASSET.rsa() : ASSET.ecdh, `${alg} encryption`));
-      continue;
-    }
-    if (LEGACY_CIPHER[alg]) {
-      const asset = LEGACY_CIPHER[alg];
-      out.push({ ruleId: "java.legacy-cipher", category: "weak-cipher", tier: "broken", severity: "high", title: `${asset.name} encryption`, detail: `${asset.name} is retired with practical attacks. Use AES/GCM/NoPadding.`, offset: m.index, match: m[0], fix: issue("The key is not an AES key, so moving to AES-GCM needs a new key and a re-encryption plan for stored data."), asset });
-      continue;
-    }
-    if (alg === "AES" && (mode === void 0 || mode === "ECB")) {
-      out.push({
-        ruleId: "java.cipher-ecb",
-        category: "weak-cipher",
-        tier: "broken",
-        severity: "high",
-        title: mode ? "AES in ECB mode" : 'Cipher.getInstance("AES") defaults to ECB mode',
-        detail: "ECB encrypts equal blocks to equal ciphertext, so patterns in the data show through, and nothing detects tampering. Use AES/GCM/NoPadding with a random 12-byte IV.",
-        offset: m.index,
-        match: m[0],
-        fix: codemod("java.cipher-gcm"),
-        asset: ASSET.aesEcbAnySize,
-        data: { transformation: m[1] }
-      });
-    }
-  }
-  const hash2 = (offset, match, alg, hmac) => out.push(weakHashFinding({ prefix: "java", offset, match, alg, hmac, around: around(offset), codemodId: "java.hash-upgrade", passwordFix: "Use Argon2 or bcrypt (Spring Security's PasswordEncoder) and rehash on next login." }));
-  for (const m of all(/\bMessageDigest\.getInstance\s*\(\s*"(MD5|MD2|SHA-?1|SHA)"/i, code2)) hash2(m.index, m[0], /md/i.test(m[1]) ? "md5" : "sha1", false);
-  for (const m of all(/\bMac\.getInstance\s*\(\s*"Hmac(MD5|SHA1)"/i, code2)) hash2(m.index, m[0], m[1].toLowerCase() === "md5" ? "md5" : "sha1", true);
-  for (const m of all(/\bDigestUtils\.(md5|sha1|sha)(Hex)?\s*\(/, code2)) hash2(m.index, m[0], m[1] === "md5" ? "md5" : "sha1", false);
-  for (const m of all(/\bSSLContext\.getInstance\s*\(\s*"(SSL|SSLv2|SSLv3|TLSv1|TLSv1\.1)"/, code2)) {
-    const v = m[1] === "SSL" ? "SSLv3" : m[1] === "TLSv1" ? "1.0" : m[1] === "TLSv1.1" ? "1.1" : m[1];
-    out.push({
-      ruleId: "java.tls-context-version",
-      category: "tls",
-      tier: "broken",
-      severity: m[1] === "SSL" ? "medium" : "high",
-      title: `SSLContext created for ${m[1]}`,
-      detail: 'TLS 1.0, 1.1 and SSL are deprecated (RFC 8996). An SSLContext named for them also caps the versions it offers. Use SSLContext.getInstance("TLS"), which negotiates TLS 1.3 and 1.2 on current JDKs.',
-      offset: m.index,
-      match: m[0],
-      fix: codemod("java.tls-context"),
-      asset: ASSET.tls(v)
-    });
-  }
-  for (const m of all(/\bsetEnabledProtocols\s*\(\s*new\s+String\s*\[\s*\]\s*\{/, code2)) {
-    const open2 = m.index + m[0].length - 1;
-    const close = matchBracket(code2, open2, "java");
-    if (close < 0) continue;
-    const items = splitArgs(code2, open2, close, "java").map(([a, b]) => code2.slice(a, b).trim().replace(/^"|"$/g, ""));
-    const weak = items.filter((i) => WEAK_PROTOCOLS.has(i));
-    if (!weak.length) continue;
-    out.push({ ruleId: "java.tls-protocols", category: "tls", tier: "broken", severity: "high", title: `TLS protocols include ${weak.join(", ")}`, detail: "TLS 1.0, 1.1 and SSL are deprecated (RFC 8996) and disallowed by NIST SP 800-52r2.", offset: m.index, match: m[0], fix: codemod("java.tls-protocols"), asset: ASSET.tls(weak[0] === "TLSv1" ? "1.0" : weak[0] === "TLSv1.1" ? "1.1" : weak[0]) });
-  }
-  for (const m of all(/\b(\w+)\s*=\s*KeyPairGenerator\.getInstance\s*\(\s*"(\w+)"/, code2)) {
-    const alg = m[2].toUpperCase();
-    let bits;
-    if (alg === "RSA") {
-      const init = new RegExp(`\\b${m[1]}\\.initialize\\s*\\(\\s*(\\d+)`).exec(code2.slice(m.index));
-      if (init) {
-        bits = Number(init[1]);
-        const offset = m.index + init.index;
-        if (bits < 2048) out.push({ ruleId: "java.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: "RSA keys under 2048 bits are below every current standard. New keys should be 3072 bits.", offset, match: init[0], fix: codemod("java.rsa-key-size"), asset: ASSET.rsa(bits), data: { bits } });
-      }
-    }
-    const asset = alg === "RSA" ? ASSET.rsa(bits) : alg === "EC" ? ASSET.ecdsa : alg === "DSA" ? ASSET.dsa : alg === "DH" || alg === "DIFFIEHELLMAN" ? ASSET.dh : alg === "X25519" || alg === "XDH" ? ASSET.x25519 : alg.startsWith("ED") ? ASSET.eddsa : null;
-    if (asset) out.push(inventory(m.index, m[0], asset, `${m[2]} key generation`));
-  }
-  for (const m of all(/\bnew\s+RSAKeyGenParameterSpec\s*\(\s*(\d+)/, code2)) {
-    const bits = Number(m[1]);
-    if (bits < 2048) out.push({ ruleId: "java.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: "RSA keys under 2048 bits are below every current standard. New keys should be 3072 bits.", offset: m.index, match: m[0], fix: codemod("java.rsa-key-size"), asset: ASSET.rsa(bits), data: { bits } });
-  }
-  for (const m of all(/\bSignature\.getInstance\s*\(\s*"(\w*?with(RSA|ECDSA|DSA)\w*|Ed25519|EdDSA|RSASSA-PSS)"/i, code2)) {
-    const kind = (m[2] ?? m[1]).toUpperCase();
-    out.push(inventory(m.index, m[0], kind === "RSA" || kind === "RSASSA-PSS" ? ASSET.rsa() : kind === "ECDSA" ? ASSET.ecdsa : kind === "DSA" ? ASSET.dsa : ASSET.eddsa, `${m[1]} signatures`));
-  }
-  for (const m of all(/\bKeyAgreement\.getInstance\s*\(\s*"(ECDH|DH|DiffieHellman|X25519|XDH)"/i, code2)) {
-    out.push(inventory(m.index, m[0], /^ecdh$/i.test(m[1]) ? ASSET.ecdh : /x/i.test(m[1]) ? ASSET.x25519 : ASSET.dh, `${m[1]} key agreement`));
-  }
-  return out;
-  function inventory(offset, match, asset, title) {
-    return { ruleId: "java.asymmetric", category: "asymmetric", tier: "quantum", severity: "low", title, detail: ASYMMETRIC_DETAIL, offset, match, fix: none, asset };
-  }
-}
-var WEAK_PROTOCOLS, LEGACY_CIPHER;
-var init_java = __esm({
-  "src/engine/rules/java.ts"() {
-    "use strict";
-    init_assets();
-    init_source();
-    init_hash();
-    init_util();
-    WEAK_PROTOCOLS = /* @__PURE__ */ new Set(["SSLv2", "SSLv3", "TLSv1", "TLSv1.1"]);
-    LEGACY_CIPHER = { DES: ASSET.des, DESEDE: ASSET.tdes, TRIPLEDES: ASSET.tdes, RC4: ASSET.rc4, ARCFOUR: ASSET.rc4, BLOWFISH: ASSET.blowfish, RC2: ASSET.rc2 };
-  }
-});
-
-// src/engine/rules/js.ts
-function jwtBindings(code2) {
-  const ns = /* @__PURE__ */ new Set();
-  const verify2 = /* @__PURE__ */ new Set();
-  const sign = /* @__PURE__ */ new Set();
-  for (const m of all(/(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"]jsonwebtoken['"]\s*\)/, code2)) ns.add(m[1]);
-  for (const m of all(/import\s+(?:\*\s+as\s+)?(\w+)\s+from\s+['"]jsonwebtoken['"]/, code2)) ns.add(m[1]);
-  const named = [
-    ...all(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*['"]jsonwebtoken['"]\s*\)/, code2),
-    ...all(/import\s*\{([^}]*)\}\s*from\s*['"]jsonwebtoken['"]/, code2)
-  ];
-  for (const m of named) {
-    for (const part of m[1].split(",")) {
-      const [orig, alias] = part.split(/\s*(?::|\bas\b)\s*/).map((s) => s.trim());
-      const local = alias || orig;
-      if (orig === "verify") verify2.add(local);
-      if (orig === "sign") sign.add(local);
-    }
-  }
-  return { ns: [...ns], verify: [...verify2], sign: [...sign] };
-}
-function resolveString(code2, content, expr) {
-  const lit2 = expr.trim().match(/^(['"`])(.*)\1$/s);
-  if (lit2) return { value: lit2[2], offset: -1 };
-  const fallback = expr.match(/\|\|\s*(['"])(.*?)\1\s*$/) ?? expr.match(/\?\?\s*(['"])(.*?)\1\s*$/);
-  if (fallback) return { value: fallback[2], offset: -1 };
-  const id = expr.trim().match(/^[A-Za-z_$][\w$]*$/);
-  if (!id) return null;
-  const decl = new RegExp(`(?:const|let|var)\\s+${id[0].replace(/\$/g, "\\$")}\\s*=\\s*(?:process\\.env\\.\\w+\\s*(?:\\|\\||\\?\\?)\\s*)?(['"])(.*?)\\1`).exec(code2);
-  return decl ? { value: decl[2], offset: decl.index } : null;
-}
-function jsRules({ file, code: code2, facts }) {
-  const out = [];
-  const src2 = file.content;
-  const around = (off, b = 6, a = 6) => window(src2, lineOf(src2, off), b, a);
-  const nodeMajor = nearest(facts.nodeMajorByDir, file.path);
-  const browser = looksLikeBrowser(file.path, code2);
-  const usesNodeCrypto = /require\(\s*['"](node:)?crypto['"]\s*\)|from\s+['"](node:)?crypto['"]/.test(code2);
-  for (const m of all(/\bcreate(Hash|Hmac)\s*\(\s*(['"])(md5|sha1|sha-1|md4|ripemd160)\2/i, code2)) {
-    const isHmac = m[1] === "Hmac";
-    const alg = m[3].toLowerCase().replace("-", "");
-    const use = hashUse(around(m.index));
-    const base = { category: "weak-hash", offset: m.index, match: m[0], data: { alg, hmac: isHmac } };
-    if (use === "non-security") {
-      out.push({ ...base, ruleId: "js.weak-hash.non-security", tier: "exposed", severity: "info", title: `${alg.toUpperCase()} used for a non-security purpose`, detail: "Fine for checksums and cache keys. Listed in the CBOM so the inventory is complete.", fix: none, asset: alg === "md5" ? ASSET.md5 : ASSET.sha1 });
-      continue;
-    }
-    if (isHmac) {
-      out.push({
-        ...base,
-        ruleId: "js.weak-hmac",
-        tier: "exposed",
-        severity: "medium",
-        title: `HMAC-${alg.toUpperCase()} signature`,
-        detail: `HMAC with ${alg.toUpperCase()} is deprecated by NIST and fails most compliance reviews. HMAC-SHA256 is the drop-in replacement when this code both creates and checks the signature.`,
-        fix: use === "integrity-external" ? issue("The signature format is defined by another service, so changing the algorithm here would break verification.") : codemod("js.hash-upgrade"),
-        asset: alg === "md5" ? ASSET.hmacMd5 : ASSET.hmacSha1
-      });
-      continue;
-    }
-    out.push({
-      ...base,
-      ruleId: use === "password" ? "js.weak-hash.password" : "js.weak-hash",
-      tier: "broken",
-      severity: use === "password" ? "critical" : use === "security" ? "high" : "medium",
-      title: use === "password" ? `Passwords hashed with ${alg.toUpperCase()}` : `${alg.toUpperCase()} used for security`,
-      detail: use === "password" ? `${alg.toUpperCase()} is fast, so stolen password hashes can be cracked at billions of guesses per second. Passwords need a slow, salted KDF (scrypt, Argon2id or bcrypt) and a migration that rehashes on next login.` : `${alg.toUpperCase()} has practical collision attacks. Anything that relies on it to be unforgeable (tokens, signatures, integrity checks) can be attacked today.`,
-      fix: use === "password" ? issue(PASSWORD_MIGRATION) : use === "security" ? codemod("js.hash-upgrade") : use === "integrity-external" ? issue("The digest format is defined by another service.") : issue("Could not tell what this hash protects. If the digest is stored or compared with stored values, changing it needs a migration."),
-      asset: alg === "md5" ? ASSET.md5 : ASSET.sha1
-    });
-  }
-  for (const m of all(/(['"])((?:aes|aria|camellia)-(128|192|256)-ecb|des-ecb|des(?:-ede3?)?(?:-cbc|-cfb|-ofb)?|des3|rc4(?:-\d+)?|bf(?:-cbc|-ecb|-cfb|-ofb)?|blowfish)\1/i, code2)) {
-    if (!/createCipher|createDecipher/.test(code2)) continue;
-    const name = m[2].toLowerCase();
-    const ecb = name.endsWith("-ecb") && !name.startsWith("des") && !name.startsWith("bf");
-    const asset = ecb ? ASSET.aesEcb(Number(m[3])) : name.startsWith("rc4") ? ASSET.rc4 : name.startsWith("bf") || name === "blowfish" ? ASSET.blowfish : name.includes("ede") || name === "des3" ? ASSET.tdes : ASSET.des;
-    out.push({
-      ruleId: ecb ? "js.aes-ecb" : "js.legacy-cipher",
-      category: "weak-cipher",
-      tier: "broken",
-      severity: "high",
-      title: ecb ? "AES in ECB mode" : `${asset.name} encryption`,
-      detail: ecb ? "ECB encrypts identical blocks to identical ciphertext, so patterns in the data leak, and nothing detects tampering. AES-256-GCM with a random IV fixes both." : `${asset.name} is a retired cipher with practical attacks. AES-256-GCM is the replacement.`,
-      offset: m.index,
-      match: m[0],
-      fix: browser ? issue("Browser code: node:crypto is not available.") : codemod("js.cipher-gcm"),
-      asset,
-      data: { cipher: name }
-    });
-  }
-  for (const m of all(/\bcreate(Cipher|Decipher)\s*\(/, code2)) {
-    out.push({
-      ruleId: "js.create-cipher",
-      category: "weak-cipher",
-      tier: "broken",
-      severity: "high",
-      title: m[1] === "Decipher" ? "crypto.createDecipher without an IV" : "crypto.createCipher without an IV",
-      detail: "createCipher derives the key from a password with one round of MD5 and uses no random IV, so equal plaintexts give equal ciphertexts. It was removed in Node 22. createCipheriv with AES-256-GCM, a random IV and an authentication tag replaces it.",
-      offset: m.index,
-      match: m[0],
-      fix: codemod("js.cipher-gcm"),
-      asset: ASSET.aesUnknownIv
-    });
-  }
-  for (const m of all(/\bMath\.random\s*\(\s*\)/, code2)) {
-    const ctx = around(m.index, 4, 2);
-    if (!isTokenContext(ctx)) continue;
-    const rest = code2.slice(m.index);
-    const before = code2.slice(Math.max(0, m.index - 16), m.index);
-    const toString36 = /^Math\.random\(\)\.toString\(\s*36\s*\)(?:\.(?:substring|substr|slice)\(\s*2\s*(?:,\s*\d+\s*)?\))?/.test(rest);
-    const floorMul = /Math\.floor\(\s*$/.test(before) && /^Math\.random\(\)\s*\*/.test(rest);
-    const fixable = !browser && (toString36 || floorMul);
-    out.push({
-      ruleId: "js.math-random-secret",
-      category: "randomness",
-      tier: "exposed",
-      severity: "high",
-      title: "Math.random used for a token or secret",
-      detail: "Math.random is not a cryptographic generator. Its output can be predicted from a few observed values, so tokens built from it can be guessed. crypto.randomBytes and crypto.randomInt draw from the operating system's secure generator.",
-      offset: m.index,
-      match: m[0],
-      fix: fixable ? codemod("js.secure-random") : issue(browser ? "Browser code: use crypto.getRandomValues or crypto.randomUUID." : "The expression shape is not one the codemod rewrites safely."),
-      asset: ASSET.prng,
-      data: { form: toString36 ? "toString36" : floorMul ? "floorMul" : "other" }
-    });
-  }
-  for (const m of all(/\bminVersion\s*:\s*(['"])(TLSv1(?:\.1)?|SSLv3)\1/, code2)) {
-    out.push({
-      ruleId: "js.tls-min-version",
-      category: "tls",
-      tier: "broken",
-      severity: "high",
-      title: `TLS minimum version set to ${m[2]}`,
-      detail: "TLS 1.0 and 1.1 were formally deprecated in 2021 (RFC 8996) and are disallowed by NIST SP 800-52r2 and PCI DSS. Set the minimum to TLS 1.2.",
-      offset: m.index,
-      match: m[0],
-      fix: codemod("js.tls-min-version"),
-      asset: ASSET.tls(m[2].replace("TLSv", "")),
-      data: { value: m[2] }
-    });
-  }
-  for (const m of all(/\bsecureProtocol\s*:\s*(['"])(SSLv2|SSLv3|TLSv1|TLSv1_1)_(?:server_|client_)?method\1/, code2)) {
-    out.push({
-      ruleId: "js.tls-secure-protocol",
-      category: "tls",
-      tier: "broken",
-      severity: "high",
-      title: `TLS pinned to ${m[2]} with secureProtocol`,
-      detail: "secureProtocol pins one legacy protocol version. Replace it with minVersion: 'TLSv1.2' so TLS 1.2 and 1.3 are negotiated.",
-      offset: m.index,
-      match: m[0],
-      fix: codemod("js.tls-min-version"),
-      asset: ASSET.tls(m[2].replace("TLSv", "").replace("_", "."))
-    });
-  }
-  for (const m of all(/\brejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0/, code2)) {
-    out.push({
-      ruleId: "js.tls-no-verify",
-      category: "tls",
-      tier: "broken",
-      severity: "high",
-      title: "TLS certificate verification disabled",
-      detail: "With verification off, anyone on the network path can impersonate the server. Trust the right CA instead (the `ca` option) rather than disabling checks.",
-      offset: m.index,
-      match: m[0],
-      fix: issue("Turning verification back on can break connections to internal services with private CAs; the right CA bundle has to be supplied."),
-      asset: ASSET.certKey
-    });
-  }
-  for (const m of all(/\bciphers\s*:\s*(['"])([^'"]+)\1/, code2)) {
-    const weak = weakCipherList(m[2]);
-    if (!weak.length) continue;
-    out.push({
-      ruleId: "js.tls-weak-ciphers",
-      category: "tls",
-      tier: "broken",
-      severity: "high",
-      title: "Weak TLS cipher suites enabled",
-      detail: `The cipher list enables ${weak.join(", ")}. These have practical attacks. The Mozilla intermediate list keeps compatibility with every client from the last decade.`,
-      offset: m.index,
-      match: m[0],
-      fix: codemod("js.tls-ciphers"),
-      asset: ASSET.tlsCiphers,
-      data: { replacement: MOZILLA_INTERMEDIATE }
-    });
-  }
-  for (const m of all(/\becdhCurve\s*:\s*(['"])([^'"]+)\1/, code2)) {
-    const curves = m[2];
-    if (curves === "auto" || curves.toUpperCase().includes("MLKEM")) continue;
-    out.push({
-      ruleId: "js.tls-no-hybrid-pq",
-      category: "pq-kex",
-      tier: "quantum",
-      severity: "medium",
-      title: "TLS key exchange excludes X25519MLKEM768",
-      detail: `ecdhCurve is pinned to "${curves}", which rules out the hybrid post-quantum group. Traffic recorded today can be decrypted once a large quantum computer exists ("harvest now, decrypt later").`,
-      offset: m.index,
-      match: m[0],
-      fix: codemod("js.tls-hybrid-pq"),
-      asset: ASSET.tlsGroups,
-      data: { curves, nodeMajor: nodeMajor ?? 0 }
-    });
-  }
-  for (const m of all(/\b(?:tls|https|http2)\.(?:createServer|createSecureServer)\s*\(/, code2)) {
-    if (/\becdhCurve\s*:/.test(code2)) continue;
-    if (nodeMajor != null && nodeMajor >= 24) continue;
-    out.push({
-      ruleId: "js.runtime-no-pq",
-      category: "pq-kex",
-      tier: "quantum",
-      severity: nodeMajor == null ? "info" : "medium",
-      title: nodeMajor == null ? "Node version not pinned for post-quantum TLS" : `Node ${nodeMajor} cannot negotiate X25519MLKEM768`,
-      detail: nodeMajor == null ? "This TLS server uses OpenSSL's default groups. Node 24 and later ship OpenSSL 3.5+, which offers X25519MLKEM768 by default. Pin `engines.node` to 24 or later to guarantee it." : `Node ${nodeMajor} ships an OpenSSL without ML-KEM. Upgrading to Node 24 or later turns on hybrid post-quantum key exchange with no code change.`,
-      offset: m.index,
-      match: m[0],
-      fix: issue("Runtime upgrade, not a code change."),
-      asset: ASSET.tlsGroups
-    });
-  }
-  for (const m of all(/\bgenerateKeyPair(?:Sync)?\s*\(\s*(['"])(rsa|rsa-pss|ec|dsa|dh|ed25519|ed448|x25519|x448)\1/, code2)) {
-    const kind = m[2];
-    const open2 = code2.indexOf("(", m.index);
-    const close = matchBracket(code2, open2, "js");
-    const call = close > 0 ? code2.slice(open2, close) : "";
-    const bits = Number(call.match(/modulusLength\s*:\s*(\d+)/)?.[1] ?? 0);
-    if (kind.startsWith("rsa") && bits && bits < 2048) {
-      out.push({
-        ruleId: "js.rsa-small-key",
-        category: "rsa-key-size",
-        tier: "broken",
-        severity: "high",
-        title: `RSA key generated with ${bits} bits`,
-        detail: `RSA keys under 2048 bits are below every current standard; ${bits}-bit keys are within reach of well-funded attackers. New keys should be 3072 bits (NIST's 128-bit security level).`,
-        offset: m.index,
-        match: m[0] + bits,
-        fix: codemod("js.rsa-key-size"),
-        asset: ASSET.rsa(bits),
-        data: { bits }
-      });
-    }
-    const asset = kind.startsWith("rsa") ? ASSET.rsa(bits || void 0) : kind === "ec" ? ASSET.ecdsa : kind === "dsa" ? ASSET.dsa : kind === "dh" ? ASSET.dh : kind.startsWith("ed") ? ASSET.eddsa : ASSET.x25519;
-    out.push(inventory("js.asymmetric-keygen", m.index, m[0], asset, `${asset.name} key generation`));
-  }
-  const inv = [
-    [/\bcreateSign\s*\(/, { ...ASSET.rsa(), name: "RSA/ECDSA signature" }, "Digital signature (createSign)"],
-    [/\bcreateECDH\s*\(/, ASSET.ecdh, "ECDH key agreement"],
-    [/\b(?:publicEncrypt|privateDecrypt)\s*\(/, ASSET.rsa(), "RSA encryption"],
-    [/\bcreateDiffieHellman(?:Group)?\s*\(/, ASSET.dh, "Diffie-Hellman key agreement"],
-    [/\bnew\s+NodeRSA\b/, ASSET.rsa(), "RSA via node-rsa"]
-  ];
-  for (const [re, asset, title] of inv) for (const m of all(re, code2)) out.push(inventory("js.asymmetric", m.index, m[0], asset, title));
-  for (const m of all(/\balgorithm\s*:\s*(['"])((?:RS|ES|PS)\d{3}|EdDSA)\1/, code2)) out.push(inventory("js.jwt-asymmetric", m.index, m[0], ASSET.jwtAsym(m[2]), `JWT signed with ${m[2]}`));
-  for (const m of all(/\balgorithms?\s*:\s*(?:\[[^\]]*(['"])none\1[^\]]*\]|(['"])none\2)/i, code2)) {
-    out.push({
-      ruleId: "js.jwt-alg-none",
-      category: "jwt",
-      tier: "broken",
-      severity: "critical",
-      title: "JWT accepts alg none",
-      detail: "Allowing the none algorithm lets anyone forge a token by removing the signature. Remove it from the accepted list.",
-      offset: m.index,
-      match: m[0],
-      fix: codemod("js.jwt-pin"),
-      asset: ASSET.jwtNone
-    });
-  }
-  const jwt = jwtBindings(code2);
-  const calls = [...jwt.ns.map((n) => `${n}\\.verify`), ...jwt.verify].map((s) => s.replace(/\$/g, "\\$"));
-  if (calls.length) {
-    for (const m of all(new RegExp(`(?:^|[^\\w$.])(${calls.join("|")})\\s*\\(`), code2)) {
-      const open2 = m.index + m[0].length - 1;
-      const close = matchBracket(code2, open2, "js");
-      if (close < 0) continue;
-      const args = splitArgs(code2, open2, close, "js");
-      if (args.length < 2) continue;
-      const third = args[2] ? code2.slice(args[2][0], args[2][1]).trim() : "";
-      let mode = null;
-      if (!third) mode = "append";
-      else if (third.startsWith("{")) mode = /\balgorithms\s*:/.test(third) ? null : "object";
-      else if (/^(async\s+)?function\b|^\(?[\w\s,]*\)?\s*=>/.test(third) || /^(cb|callback|done|next)$/.test(third)) mode = "before-callback";
-      if (!mode) continue;
-      const secretExpr = code2.slice(args[1][0], args[1][1]);
-      const asymmetricKey = /public|pem|cert|jwks|getKey|key_?set/i.test(secretExpr);
-      const alg = singleJwtAlg(facts, "js") ?? (facts.jwtAlgs.js.length === 0 && !asymmetricKey ? "HS256" : null);
-      const at = m.index + m[0].indexOf(m[1]);
-      out.push({
-        ruleId: "js.jwt-unpinned",
-        category: "jwt",
-        tier: "exposed",
-        severity: "high",
-        title: "JWT verified without pinning the algorithm",
-        detail: "jwt.verify without an `algorithms` list trusts the algorithm named in the token header. That is the root of algorithm-confusion attacks (a public key reused as an HMAC secret). Pin the one algorithm the app signs with.",
-        offset: at,
-        match: code2.slice(at, close + 1).replace(/\s+/g, " ").slice(0, 120),
-        fix: alg ? codemod("js.jwt-pin") : issue("Could not tell which single algorithm the app signs with."),
-        asset: alg ? ASSET.jwtHmac(alg) : void 0,
-        data: { mode, alg: alg ?? "", open: open2, close, thirdStart: args[2]?.[0] ?? -1 }
-      });
-    }
-  }
-  const signCalls = [...jwt.ns.map((n) => `${n}\\.(?:sign|verify)`), ...jwt.sign, ...jwt.verify].map((s) => s.replace(/\$/g, "\\$"));
-  if (signCalls.length) {
-    const reported = /* @__PURE__ */ new Set();
-    for (const m of all(new RegExp(`(?:^|[^\\w$.])(?:${signCalls.join("|")})\\s*\\(`), code2)) {
-      const open2 = m.index + m[0].length - 1;
-      const close = matchBracket(code2, open2, "js");
-      if (close < 0) continue;
-      const args = splitArgs(code2, open2, close, "js");
-      if (args.length < 2) continue;
-      const secret = resolveString(code2, src2, code2.slice(args[1][0], args[1][1]));
-      if (!secret || secret.value.length >= 32 || /BEGIN [A-Z ]*KEY/.test(secret.value)) continue;
-      const at = secret.offset >= 0 ? secret.offset : args[1][0];
-      if (reported.has(at)) continue;
-      reported.add(at);
-      out.push({
-        ruleId: "js.jwt-weak-secret",
-        category: "jwt",
-        tier: "exposed",
-        severity: "high",
-        title: "JWT HMAC secret is short and hardcoded",
-        detail: `The HMAC secret is ${secret.value.length} characters and lives in source code. Short secrets can be brute-forced offline from any captured token, and a secret in git is shared with everyone who can read the repo. Use 32+ random bytes from a secret store.`,
-        offset: at,
-        match: `jwt-secret:${at}`,
-        fix: issue("The secret has to be rotated and moved to a secret store; that cannot be done in a pull request."),
-        asset: ASSET.jwtHmac(),
-        data: { maskAll: true }
-      });
-    }
-  }
-  return out;
-  function inventory(ruleId, offset, match, asset, title) {
-    return {
-      ruleId,
-      category: "asymmetric",
-      tier: "quantum",
-      severity: "low",
-      title,
-      detail: "RSA and elliptic-curve cryptography will be broken by a large quantum computer. Inventory item: there is no drop-in replacement in Node yet, so plan the move to ML-KEM and ML-DSA, starting with whatever protects long-lived data.",
-      offset,
-      match,
-      fix: none,
-      asset
-    };
-  }
-}
-var init_js = __esm({
-  "src/engine/rules/js.ts"() {
-    "use strict";
-    init_assets();
-    init_context();
-    init_facts();
-    init_source();
-    init_util();
-  }
-});
-
-// src/engine/rules/python.ts
-function pythonRules({ file, code: code2, facts }) {
-  const out = [];
-  const src2 = file.content;
-  const around = (off, b = 6, a = 6) => window(src2, lineOf(src2, off), b, a);
-  for (const m of all(/\bhashlib\.(md5|sha1)\b|\bhashlib\.new\s*\(\s*(['"])(md5|sha1)\2|digestmod\s*=\s*(['"])(md5|sha1)\4/, code2)) {
-    const alg = (m[1] ?? m[3] ?? m[5]).toLowerCase();
-    const line = src2.split("\n")[lineOf(src2, m.index) - 1] ?? "";
-    if (/usedforsecurity\s*=\s*False/.test(line)) continue;
-    const isHmac = /\bhmac\.(new|digest)\s*\(|digestmod/.test(line);
-    const use = hashUse(around(m.index));
-    const asset = isHmac ? alg === "md5" ? ASSET.hmacMd5 : ASSET.hmacSha1 : alg === "md5" ? ASSET.md5 : ASSET.sha1;
-    const base = { category: "weak-hash", offset: m.index, match: m[0], asset, data: { alg, hmac: isHmac } };
-    if (use === "non-security") {
-      out.push({ ...base, ruleId: "py.weak-hash.non-security", tier: "exposed", severity: "info", title: `${alg.toUpperCase()} used for a non-security purpose`, detail: "Fine for checksums and cache keys. Pass usedforsecurity=False to make the intent explicit.", fix: none });
-      continue;
-    }
-    if (isHmac) {
-      out.push({
-        ...base,
-        ruleId: "py.weak-hmac",
-        tier: "exposed",
-        severity: "medium",
-        title: `HMAC-${alg.toUpperCase()} signature`,
-        detail: `HMAC with ${alg.toUpperCase()} is deprecated by NIST and fails most compliance reviews. HMAC-SHA256 is the drop-in replacement when this code both creates and checks the signature.`,
-        fix: use === "integrity-external" ? issue("The signature format is defined by another service.") : codemod("py.hash-upgrade")
-      });
-      continue;
-    }
-    out.push({
-      ...base,
-      ruleId: use === "password" ? "py.weak-hash.password" : "py.weak-hash",
-      tier: "broken",
-      severity: use === "password" ? "critical" : use === "security" ? "high" : "medium",
-      title: use === "password" ? `Passwords hashed with ${alg.toUpperCase()}` : `${alg.toUpperCase()} used for security`,
-      detail: use === "password" ? `${alg.toUpperCase()} is fast, so stolen password hashes can be cracked at billions of guesses per second. Use hashlib.scrypt or argon2-cffi with a per-user salt, and rehash on next login.` : `${alg.toUpperCase()} has practical collision attacks. Anything that relies on it to be unforgeable can be attacked today.`,
-      fix: use === "password" ? issue(PASSWORD_MIGRATION) : use === "security" ? codemod("py.hash-upgrade") : issue("Could not tell what this hash protects. If the digest is stored, changing it needs a migration.")
-    });
-  }
-  if (/^\s*(import\s+random\b|from\s+random\s+import)/m.test(code2)) {
-    for (const m of all(/(?<![\w.])random\.(choice|choices|randint|randrange|random|getrandbits|sample|uniform|shuffle)\s*\(/, code2)) {
-      if (!isTokenContext(around(m.index, 4, 2))) continue;
-      const fn = m[1];
-      const open2 = m.index + m[0].length - 1;
-      const close = matchBracket(code2, open2, "python");
-      const args = close > 0 ? splitArgs(code2, open2, close, "python").map(([a, b]) => code2.slice(a, b).trim()) : [];
-      const fixable = fn === "choice" || fn === "getrandbits" || fn === "randint" && args.length === 2 && args.every((a) => /^\d+$/.test(a)) || fn === "randrange" && args.length === 1 || fn === "choices" && args.length === 2 && /^k\s*=/.test(args[1]);
-      out.push({
-        ruleId: "py.random-secret",
-        category: "randomness",
-        tier: "exposed",
-        severity: "high",
-        title: `random.${fn} used for a token or secret`,
-        detail: "The random module is a Mersenne Twister: 624 observed outputs reveal its state and every future value. The secrets module uses the operating system's secure generator.",
-        offset: m.index,
-        match: m[0],
-        fix: fixable ? codemod("py.secure-random") : issue("No exact secrets-module equivalent for this call; it needs a manual rewrite."),
-        asset: ASSET.prng,
-        data: { fn }
-      });
-    }
-  }
-  for (const m of all(/\bssl\.PROTOCOL_(SSLv2|SSLv3|TLSv1|TLSv1_1)\b/, code2)) {
-    out.push({
-      ruleId: "py.tls-legacy-protocol",
-      category: "tls",
-      tier: "broken",
-      severity: "high",
-      title: `TLS context pinned to ${m[1].replace("_", ".")}`,
-      detail: "The context only speaks a deprecated protocol version (RFC 8996). Use PROTOCOL_TLS_SERVER or PROTOCOL_TLS_CLIENT with minimum_version = TLSv1_2.",
-      offset: m.index,
-      match: m[0],
-      fix: /load_cert_chain|server_side\s*=\s*True/.test(code2) ? codemod("py.tls-min-version") : issue("Client contexts also turn on hostname checking when upgraded, which needs a human to confirm."),
-      asset: ASSET.tls(m[1].replace("TLSv", "").replace("_", ".")),
-      data: { proto: m[1] }
-    });
-  }
-  for (const m of all(/\bminimum_version\s*=\s*ssl\.TLSVersion\.(SSLv3|TLSv1|TLSv1_1|MINIMUM_SUPPORTED)\b/, code2)) {
-    out.push({
-      ruleId: "py.tls-min-version",
-      category: "tls",
-      tier: "broken",
-      severity: "high",
-      title: `TLS minimum version set to ${m[1]}`,
-      detail: "TLS 1.0 and 1.1 are deprecated (RFC 8996) and disallowed by NIST SP 800-52r2. Set the minimum to TLSv1_2.",
-      offset: m.index,
-      match: m[0],
-      fix: codemod("py.tls-min-version"),
-      asset: ASSET.tls(m[1])
-    });
-  }
-  for (const m of all(/\bverify\s*=\s*False\b|\bssl\._create_unverified_context\b|\bcheck_hostname\s*=\s*False\b|\bssl\.CERT_NONE\b/, code2)) {
-    out.push({
-      ruleId: "py.tls-no-verify",
-      category: "tls",
-      tier: "broken",
-      severity: "high",
-      title: "TLS certificate verification disabled",
-      detail: "Without verification anyone on the network path can impersonate the server. Point verify/cafile at the right CA instead.",
-      offset: m.index,
-      match: m[0],
-      fix: issue("Re-enabling verification needs the right CA bundle for this service."),
-      asset: ASSET.certKey
-    });
-  }
-  for (const m of all(/\.set_ciphers\s*\(\s*(['"])([^'"]+)\1/, code2)) {
-    const weak = weakCipherList(m[2]);
-    if (!weak.length) continue;
-    out.push({
-      ruleId: "py.tls-weak-ciphers",
-      category: "tls",
-      tier: "broken",
-      severity: "high",
-      title: "Weak TLS cipher suites enabled",
-      detail: `set_ciphers enables ${weak.join(", ")}, which have practical attacks.`,
-      offset: m.index,
-      match: m[0],
-      fix: codemod("py.tls-ciphers"),
-      asset: ASSET.tlsCiphers
-    });
-  }
-  for (const m of all(/^[ \t]*\w+(?:\.\w+)*\.set_ecdh_curve\s*\(\s*(['"])([^'"]+)\1\s*\)[ \t]*$/m, code2)) {
-    if (m[2].toUpperCase().includes("MLKEM")) continue;
-    out.push({
-      ruleId: "py.tls-no-hybrid-pq",
-      category: "pq-kex",
-      tier: "quantum",
-      severity: "medium",
-      title: `TLS key exchange pinned to ${m[2]}`,
-      detail: "set_ecdh_curve pins one classical curve and rules out X25519MLKEM768. Removing the call lets OpenSSL pick its default groups, which include the hybrid post-quantum group on OpenSSL 3.5 and later and stay classical (but safe) on older builds.",
-      offset: m.index,
-      match: m[0].trim(),
-      fix: codemod("py.tls-hybrid-pq"),
-      asset: ASSET.tlsGroups
-    });
-  }
-  for (const m of all(/\bssl\.wrap_socket\s*\(/, code2)) {
-    out.push({ ruleId: "py.ssl-wrap-socket", category: "tls", tier: "exposed", severity: "medium", title: "ssl.wrap_socket (removed in Python 3.12)", detail: "wrap_socket skips hostname checks and was removed in Python 3.12. Use SSLContext.wrap_socket.", offset: m.index, match: m[0], fix: issue("Needs an SSLContext chosen for client or server use.") });
-  }
-  for (const m of all(/\b(DES|DES3|ARC4|ARC2|Blowfish|CAST)\.new\s*\(|\balgorithms\.(TripleDES|ARC4|Blowfish|IDEA|CAST5|SEED)\b/, code2)) {
-    const name = m[1] ?? m[2];
-    const asset = /ARC4/.test(name) ? ASSET.rc4 : /DES3|TripleDES/.test(name) ? ASSET.tdes : /Blowfish/.test(name) ? ASSET.blowfish : ASSET.des;
-    out.push({ ruleId: "py.legacy-cipher", category: "weak-cipher", tier: "broken", severity: "high", title: `${name} encryption`, detail: `${name} is a retired cipher with practical attacks. Use AES-256-GCM (cryptography's AESGCM).`, offset: m.index, match: m[0], fix: issue("Changing the cipher changes the ciphertext format; stored data needs a migration plan."), asset });
-  }
-  for (const m of all(/\bAES\.MODE_ECB\b|\bmodes\.ECB\s*\(/, code2)) {
-    out.push({ ruleId: "py.aes-ecb", category: "weak-cipher", tier: "broken", severity: "high", title: "AES in ECB mode", detail: "ECB leaks patterns in the plaintext and detects no tampering. Use AESGCM with a random 12-byte nonce.", offset: m.index, match: m[0], fix: issue("Changing the mode changes the ciphertext format; stored data needs a migration plan."), asset: ASSET.aesEcb(256) });
-  }
-  for (const m of all(/\brsa\.generate_private_key\s*\(|\bRSA\.generate\s*\(|\brsa\.newkeys\s*\(/, code2)) {
-    const open2 = m.index + m[0].length - 1;
-    const close = matchBracket(code2, open2, "python");
-    const call = close > 0 ? code2.slice(open2, close + 1) : "";
-    const bits = Number(call.match(/key_size\s*=\s*(\d+)/)?.[1] ?? call.match(/^\(\s*(\d+)/)?.[1] ?? 0);
-    if (bits && bits < 2048) {
-      out.push({ ruleId: "py.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: `RSA keys under 2048 bits are below every current standard. New keys should be 3072 bits.`, offset: m.index, match: m[0] + bits, fix: codemod("py.rsa-key-size"), asset: ASSET.rsa(bits), data: { bits } });
-    }
-    out.push(inventory("py.asymmetric-keygen", m.index, m[0], ASSET.rsa(bits || void 0), "RSA key generation"));
-  }
-  const inv = [
-    [/\bec\.generate_private_key\s*\(/, ASSET.ecdsa, "Elliptic-curve key generation"],
-    [/\bec\.ECDH\s*\(|\bX25519PrivateKey\.generate\s*\(/, ASSET.ecdh, "ECDH key agreement"],
-    [/\bpadding\.(?:PKCS1v15|OAEP|PSS)\s*\(/, ASSET.rsa(), "RSA encryption or signature"],
-    [/\bEd25519PrivateKey\.generate\s*\(/, ASSET.eddsa, "Ed25519 signing key"],
-    [/\bdsa\.generate_private_key\s*\(/, ASSET.dsa, "DSA key generation"]
-  ];
-  for (const [re, asset, title] of inv) for (const m of all(re, code2)) out.push(inventory("py.asymmetric", m.index, m[0], asset, title));
-  if (/^\s*import\s+jwt\b|^\s*from\s+jwt\s+import/m.test(code2)) {
-    for (const m of all(/\bjwt\.decode\s*\(/, code2)) {
-      const open2 = m.index + m[0].length - 1;
-      const close = matchBracket(code2, open2, "python");
-      if (close < 0) continue;
-      const call = code2.slice(open2, close + 1);
-      if (/verify_signature['"]\s*:\s*False|\bverify\s*=\s*False/.test(call)) {
-        out.push({ ruleId: "py.jwt-no-verify", category: "jwt", tier: "broken", severity: "critical", title: "JWT decoded without verifying the signature", detail: "With signature verification off, any token is accepted. Anyone can log in as anyone.", offset: m.index, match: m[0], fix: issue("Turning verification on needs the right key; if this is intentional (reading claims before verifying), move it out of the auth path."), asset: ASSET.jwtNone });
-        continue;
-      }
-      const algs = call.match(/algorithms\s*=\s*\[([^\]]*)\]/);
-      if (algs && /['"]none['"]/i.test(algs[1])) {
-        out.push({ ruleId: "py.jwt-alg-none", category: "jwt", tier: "broken", severity: "critical", title: "JWT accepts alg none", detail: "Allowing none lets anyone forge a token by removing the signature.", offset: m.index, match: m[0], fix: codemod("py.jwt-pin"), asset: ASSET.jwtNone });
-        continue;
-      }
-      if (!algs && !/algorithms\s*=/.test(call)) {
-        const alg = singleJwtAlg(facts, "python") ?? (facts.jwtAlgs.python.length === 0 ? "HS256" : null);
-        out.push({ ruleId: "py.jwt-unpinned", category: "jwt", tier: "exposed", severity: "high", title: "JWT decoded without an algorithms list", detail: "PyJWT 2 refuses to decode without `algorithms`, and PyJWT 1 trusts the token header. Pin the algorithm the app signs with.", offset: m.index, match: m[0], fix: alg ? codemod("py.jwt-pin") : issue("Could not tell which single algorithm the app signs with."), asset: alg ? ASSET.jwtHmac(alg) : void 0, data: { alg: alg ?? "" } });
-      }
-    }
-    for (const m of all(/\bjwt\.encode\s*\(/, code2)) {
-      const open2 = m.index + m[0].length - 1;
-      const close = matchBracket(code2, open2, "python");
-      if (close < 0) continue;
-      const args = splitArgs(code2, open2, close, "python");
-      if (args.length < 2) continue;
-      const expr = code2.slice(args[1][0], args[1][1]).trim();
-      const lit2 = expr.match(/^(['"])(.*)\1$/);
-      const id = expr.match(/^[A-Za-z_]\w*$/);
-      const decl = id ? new RegExp(`^\\s*${id[0]}\\s*=\\s*(?:os\\.environ\\.get\\([^,]+,\\s*)?(['"])(.*?)\\1`, "m").exec(code2) : null;
-      const value = lit2?.[2] ?? decl?.[2];
-      if (value == null || value.length >= 32) continue;
-      const at = decl ? decl.index : args[1][0];
-      out.push({ ruleId: "py.jwt-weak-secret", category: "jwt", tier: "exposed", severity: "high", title: "JWT HMAC secret is short and hardcoded", detail: `The secret is ${value.length} characters and lives in source code. Use 32+ random bytes from a secret store.`, offset: at, match: `jwt-secret:${at}`, fix: issue("The secret has to be rotated and moved to a secret store."), asset: ASSET.jwtHmac(), data: { maskAll: true } });
-    }
-  }
-  return out;
-  function inventory(ruleId, offset, match, asset, title) {
-    return { ruleId, category: "asymmetric", tier: "quantum", severity: "low", title, detail: "RSA and elliptic-curve cryptography will be broken by a large quantum computer. Inventory item: plan the move to ML-KEM and ML-DSA, starting with whatever protects long-lived data.", offset, match, fix: none, asset };
-  }
-}
-var init_python = __esm({
-  "src/engine/rules/python.ts"() {
-    "use strict";
-    init_assets();
-    init_context();
-    init_facts();
-    init_source();
-    init_util();
-  }
-});
-
 // node_modules/@babel/parser/lib/index.js
 function createPositionWithColumnOffset(position, columnOffset) {
   const {
@@ -8645,12 +6812,12 @@ var init_lib = __esm({
               continue;
             }
             ++this.state.pos;
-            const esc2 = this.readCodePoint(true);
-            if (esc2 !== null) {
-              if (!identifierCheck(esc2)) {
+            const esc3 = this.readCodePoint(true);
+            if (esc3 !== null) {
+              if (!identifierCheck(esc3)) {
                 this.raise(Errors.EscapedCharNotAnIdentifier, escStart);
               }
-              word += String.fromCodePoint(esc2);
+              word += String.fromCodePoint(esc3);
             }
             chunkStart = pos = this.state.pos;
           } else {
@@ -16745,6 +14912,208 @@ var init_js_ast = __esm({
   }
 });
 
+// src/engine/source.ts
+import { createHash } from "node:crypto";
+function stripComments(src2, lang) {
+  const s = SYNTAX[lang];
+  const out = src2.split("");
+  let i = 0;
+  const blank = (from, to) => {
+    for (let k = from; k < to && k < out.length; k++) if (out[k] !== "\n") out[k] = " ";
+  };
+  while (i < src2.length) {
+    const ch = src2[i];
+    if (s.triple && (src2.startsWith('"""', i) || src2.startsWith("'''", i))) {
+      const q = src2.slice(i, i + 3);
+      const end = src2.indexOf(q, i + 3);
+      i = end === -1 ? src2.length : end + 3;
+      continue;
+    }
+    if (s.quotes.includes(ch)) {
+      i = skipString(src2, i, ch, isVerbatim(s, src2, i));
+      continue;
+    }
+    const lc = s.line.find((m) => src2.startsWith(m, i));
+    if (lc) {
+      const end = src2.indexOf("\n", i);
+      const stop = end === -1 ? src2.length : end;
+      blank(i, stop);
+      i = stop;
+      continue;
+    }
+    if (s.block && src2.startsWith(s.block[0], i)) {
+      const end = src2.indexOf(s.block[1], i + s.block[0].length);
+      const stop = end === -1 ? src2.length : end + s.block[1].length;
+      blank(i, stop);
+      i = stop;
+      continue;
+    }
+    i++;
+  }
+  return out.join("");
+}
+function skipString(src2, i, q, verbatim = false) {
+  let k = i + 1;
+  if (verbatim) {
+    while (k < src2.length) {
+      if (src2[k] === q) {
+        if (src2[k + 1] === q) {
+          k += 2;
+          continue;
+        }
+        return k + 1;
+      }
+      k++;
+    }
+    return k;
+  }
+  while (k < src2.length) {
+    const c = src2[k];
+    if (c === "\\" && q !== "`") {
+      k += 2;
+      continue;
+    }
+    if (c === "\\" && q === "`") {
+      k += 2;
+      continue;
+    }
+    if (c === q) return k + 1;
+    if (c === "\n" && q !== "`") return k;
+    k++;
+  }
+  return k;
+}
+function blankDocstrings(code2) {
+  const out = code2.split("");
+  const re = /(^|\n)([ \t]*)[rRbBuU]?("""|''')/g;
+  let m;
+  while (m = re.exec(code2)) {
+    const q = m[3];
+    const open2 = m.index + m[0].length;
+    const end = code2.indexOf(q, open2);
+    if (end === -1) break;
+    for (let k = open2; k < end; k++) if (out[k] !== "\n") out[k] = " ";
+    re.lastIndex = end + 3;
+  }
+  return out.join("");
+}
+function matchBracket(src2, open2, lang) {
+  const s = SYNTAX[lang];
+  const stack = [];
+  let i = open2;
+  while (i < src2.length) {
+    const ch = src2[i];
+    if (s.triple && (src2.startsWith('"""', i) || src2.startsWith("'''", i))) {
+      const q = src2.slice(i, i + 3);
+      const end = src2.indexOf(q, i + 3);
+      i = end === -1 ? src2.length : end + 3;
+      continue;
+    }
+    if (s.quotes.includes(ch)) {
+      i = skipString(src2, i, ch, isVerbatim(s, src2, i));
+      continue;
+    }
+    const lc = s.line.find((m) => src2.startsWith(m, i));
+    if (lc) {
+      const end = src2.indexOf("\n", i);
+      i = end === -1 ? src2.length : end;
+      continue;
+    }
+    if (s.block && src2.startsWith(s.block[0], i)) {
+      const end = src2.indexOf(s.block[1], i + 2);
+      i = end === -1 ? src2.length : end + 2;
+      continue;
+    }
+    if (PAIRS[ch]) stack.push(PAIRS[ch]);
+    else if (ch === ")" || ch === "]" || ch === "}") {
+      if (stack.pop() !== ch) return -1;
+      if (stack.length === 0) return i;
+    }
+    i++;
+  }
+  return -1;
+}
+function splitArgs(src2, open2, close, lang) {
+  const args = [];
+  let start = open2 + 1;
+  let i = open2 + 1;
+  const s = SYNTAX[lang];
+  while (i < close) {
+    const ch = src2[i];
+    if (s.quotes.includes(ch)) {
+      i = skipString(src2, i, ch, isVerbatim(s, src2, i));
+      continue;
+    }
+    if (PAIRS[ch]) {
+      const m = matchBracket(src2, i, lang);
+      if (m === -1) return args;
+      i = m + 1;
+      continue;
+    }
+    if (ch === ",") {
+      args.push([start, i]);
+      start = i + 1;
+    }
+    i++;
+  }
+  if (src2.slice(start, close).trim()) args.push([start, close]);
+  return args;
+}
+function lineOf(src2, offset) {
+  let n = 1;
+  for (let i = 0; i < offset && i < src2.length; i++) if (src2.charCodeAt(i) === 10) n++;
+  return n;
+}
+function lineText(src2, line) {
+  return src2.split("\n")[line - 1] ?? "";
+}
+function window(src2, line, before = 6, after = 6) {
+  const lines7 = src2.split("\n");
+  return lines7.slice(Math.max(0, line - 1 - before), line + after).join("\n");
+}
+function isCryptoVocabulary(body) {
+  if (body.length > 300 || !/^[\w.:+!@/-]+$/.test(body)) return false;
+  return body.split(/[-_:.+!@/]+/).filter(Boolean).every((w) => CRYPTO_WORD.test(w));
+}
+function maskLine(line) {
+  if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/.test(line)) return line.replace(/\S.*$/, "[private key]");
+  if (/^\s*[A-Za-z0-9+/=_-]{40,}\s*$/.test(line)) return line.replace(/\S+/, "[redacted]");
+  return line.replace(/(["'`])((?:\\.|(?!\1).){8,}?)\1/g, (m, q, body) => isCryptoVocabulary(body) ? m : `${q}${"*".repeat(Math.min(8, body.length))}${q}`).replace(SECRET_SHAPES, "********").replace(SECRET_ASSIGNMENT, (_m, name, sep3) => `${name}${sep3}********`);
+}
+function maskSnippet(line) {
+  const masked = maskLine(line);
+  const t = masked.trim();
+  return t.length > 200 ? `${t.slice(0, 197)}...` : t;
+}
+function fingerprint(...parts) {
+  return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 24);
+}
+var SYNTAX, isVerbatim, PAIRS, CRYPTO_WORD, SECRET_SHAPES, SECRET_ASSIGNMENT, maskBlock;
+var init_source = __esm({
+  "src/engine/source.ts"() {
+    "use strict";
+    SYNTAX = {
+      js: { line: ["//"], block: ["/*", "*/"], quotes: ["'", '"', "`"], triple: false },
+      go: { line: ["//"], block: ["/*", "*/"], quotes: ['"', "`", "'"], triple: false },
+      python: { line: ["#"], block: null, quotes: ["'", '"'], triple: true },
+      java: { line: ["//"], block: ["/*", "*/"], quotes: ['"', "'"], triple: true },
+      csharp: { line: ["//"], block: ["/*", "*/"], quotes: ['"', "'"], triple: true, verbatim: true },
+      nginx: { line: ["#"], block: null, quotes: ["'", '"'], triple: false },
+      apache: { line: ["#"], block: null, quotes: ['"'], triple: false },
+      caddy: { line: ["#"], block: null, quotes: ['"', "`"], triple: false },
+      dockerfile: { line: ["#"], block: null, quotes: [], triple: false },
+      openssl: { line: ["#"], block: null, quotes: [], triple: false },
+      lockfile: { line: [], block: null, quotes: [], triple: false }
+    };
+    isVerbatim = (s, src2, i) => !!s.verbatim && src2[i] === '"' && (src2[i - 1] === "@" || src2[i - 1] === "$" && src2[i - 2] === "@");
+    PAIRS = { "(": ")", "[": "]", "{": "}" };
+    CRYPTO_WORD = /^(md5|sha\d*|aes\d*|des|des3|ede3?|rc4|ecb|gcm|cbc|ctr|ccm|hex|base64|base64url|utf-?8|ascii|latin1|binary|rsa|pss|ec|ecdsa|ecdhe?|ed25519|ed448|x25519|x448|x25519mlkem768|secp256r1mlkem768|secp384r1mlkem1024|mlkem\d*|kyber\d*|x25519kyber768draft00|curve25519|prime256v1|secp\d+[rk]1|brainpoolp\d+r1(?:tls13)?|ffdhe\d+|p|p\d+|tls|tlsv1|ssl|sslv3|hs\d+|rs\d+|es\d+|ps\d+|none|auto|crypto|node|jsonwebtoken|jwt|pkcs\d*|spki|pem|der|chacha20|poly1305|aead|null|anull|enull|high|medium|low|export|psk|sha256|sha384|with|method|server|client|nopadding|pkcs\d*padding|oaepwithsha\d*andmgf1padding|hmacmd5|hmacsha\d*|tlsv1|\d+)$/i;
+    SECRET_SHAPES = /gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|v1\.[0-9a-f]{40}|sk-ant-[A-Za-z0-9_-]{10,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{10,}|(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}/g;
+    SECRET_ASSIGNMENT = /\b((?:aws_)?secret_access_key|aws_session_token|client_secret|private_key|api_?key|password|passwd|secret|token)(["']?\s*[:=]\s*)([A-Za-z0-9+/=_-]{16,})(?![\w.(])/gi;
+    maskBlock = (text) => text.split("\n").map(maskLine).join("\n");
+  }
+});
+
 // src/engine/functions.ts
 function functionsIn(content, code2, lang) {
   switch (lang) {
@@ -16936,13 +15305,2624 @@ var init_functions = __esm({
   }
 });
 
+// src/engine/assets.ts
+function weakCipherList(list) {
+  return list.split(/[:\s,]+/).filter((t) => t && !t.startsWith("!") && !t.startsWith("-") && WEAK_CIPHER_TOKEN.test(`:${t}:`));
+}
+function cbcOnlyList(list) {
+  const enabled = list.split(/[:\s,]+/).filter((t) => t && !/^[!\-+@]/.test(t));
+  if (!enabled.length || !enabled.every((t) => CONCRETE_SUITE.test(t))) return [];
+  return enabled.every((t) => !AEAD_SUITE.test(t) && CBC_SUITE.test(t)) ? enabled : [];
+}
+function cipherFamilies(weak, cbcOnly) {
+  const fam = /* @__PURE__ */ new Set();
+  for (const t of weak) {
+    const u = t.toUpperCase();
+    if (/RC4/.test(u)) fam.add("RC4");
+    else if (/3DES|DES-CBC3|EDE3/.test(u)) fam.add("3DES");
+    else if (/EXPORT|(^|[-_])EXP([-_]|$)/.test(u)) fam.add("export");
+    else if (/NULL/.test(u)) fam.add("NULL");
+    else if (/(^|[-_])DES([-_]|$)/.test(u)) fam.add("DES");
+    else if (/MD5/.test(u)) fam.add("MD5");
+    else if (/ADH|AECDH/.test(u)) fam.add("anonymous");
+    else fam.add(u.replace(/^.*?(RC2|IDEA|SEED|PSK).*$/, "$1"));
+  }
+  if (cbcOnly) fam.add("CBC only");
+  return [...fam].sort();
+}
+function weakSuiteAsset(families) {
+  return { name: `TLS cipher suites (${families.join(", ")})`, assetType: "protocol", protocol: { type: "tls" }, nistQuantumLevel: 0 };
+}
+function normTlsVersion(raw) {
+  const v = raw.trim();
+  if (/ssl/i.test(v)) return v.replace(/^ssl\s*v?/i, "SSLv").replace("SSL30", "SSLv3");
+  const m = v.replace(/^(tls\s*v?|tls)/i, "").replace("_", ".").match(/^(\d)(?:\.?(\d))?/);
+  return m ? `${m[1]}.${m[2] ?? "0"}` : v;
+}
+var hash, ASSET, WEAK_CIPHER_TOKEN, AEAD_SUITE, CONCRETE_SUITE, CBC_SUITE, MOZILLA_INTERMEDIATE;
+var init_assets = __esm({
+  "src/engine/assets.ts"() {
+    "use strict";
+    hash = (name, q, parameterSet) => ({
+      name,
+      assetType: "algorithm",
+      primitive: "hash",
+      functions: ["digest"],
+      nistQuantumLevel: q,
+      parameterSet
+    });
+    ASSET = {
+      md5: hash("MD5", 0, "128"),
+      sha1: hash("SHA-1", 0, "160"),
+      hmacMd5: { name: "HMAC-MD5", assetType: "algorithm", primitive: "mac", functions: ["tag"], nistQuantumLevel: 0 },
+      hmacSha1: { name: "HMAC-SHA1", assetType: "algorithm", primitive: "mac", functions: ["tag"], nistQuantumLevel: 1 },
+      aesEcb: (bits) => ({ name: `AES-${bits}-ECB`, assetType: "algorithm", primitive: "block-cipher", mode: "ecb", parameterSet: String(bits), functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 }),
+      aesEcbAnySize: { name: "AES-ECB", assetType: "algorithm", primitive: "block-cipher", mode: "ecb", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
+      rc2: { name: "RC2", assetType: "algorithm", primitive: "block-cipher", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
+      aesUnknownIv: { name: "AES (EVP_BytesToKey, no IV)", assetType: "algorithm", primitive: "block-cipher", mode: "cbc", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
+      des: { name: "DES", assetType: "algorithm", primitive: "block-cipher", parameterSet: "56", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
+      tdes: { name: "3DES", assetType: "algorithm", primitive: "block-cipher", parameterSet: "168", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
+      rc4: { name: "RC4", assetType: "algorithm", primitive: "stream-cipher", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
+      blowfish: { name: "Blowfish", assetType: "algorithm", primitive: "block-cipher", functions: ["encrypt", "decrypt"], nistQuantumLevel: 0 },
+      prng: { name: "Non-cryptographic PRNG", assetType: "algorithm", primitive: "drbg", functions: ["generate"], nistQuantumLevel: 0 },
+      rsa: (bits) => ({ name: bits ? `RSA-${bits}` : "RSA", assetType: "algorithm", primitive: "pke", parameterSet: bits ? String(bits) : void 0, functions: ["keygen", "encrypt", "decrypt", "sign", "verify"], nistQuantumLevel: 0 }),
+      ecdsa: { name: "ECDSA", assetType: "algorithm", primitive: "signature", functions: ["sign", "verify"], nistQuantumLevel: 0 },
+      ecdh: { name: "ECDH", assetType: "algorithm", primitive: "key-agree", functions: ["keygen"], nistQuantumLevel: 0 },
+      eddsa: { name: "EdDSA", assetType: "algorithm", primitive: "signature", functions: ["sign", "verify"], nistQuantumLevel: 0 },
+      dsa: { name: "DSA", assetType: "algorithm", primitive: "signature", functions: ["sign", "verify"], nistQuantumLevel: 0 },
+      dh: { name: "DH", assetType: "algorithm", primitive: "key-agree", functions: ["keygen"], nistQuantumLevel: 0 },
+      x25519: { name: "X25519", assetType: "algorithm", primitive: "key-agree", parameterSet: "255", functions: ["keygen"], nistQuantumLevel: 0 },
+      hybridKex: { name: "X25519MLKEM768", assetType: "algorithm", primitive: "kem", parameterSet: "768", functions: ["encapsulate", "decapsulate"], nistQuantumLevel: 3 },
+      jwtNone: { name: "JWT alg none", assetType: "algorithm", primitive: "signature", functions: ["verify"], nistQuantumLevel: 0 },
+      jwtHmac: (alg = "HS256") => ({ name: `JWT ${alg}`, assetType: "algorithm", primitive: "mac", functions: ["tag"], nistQuantumLevel: 1 }),
+      jwtAsym: (alg) => ({ name: `JWT ${alg}`, assetType: "algorithm", primitive: "signature", functions: ["sign", "verify"], nistQuantumLevel: 0 }),
+      tls: (raw) => {
+        const version = normTlsVersion(raw);
+        return { name: version.startsWith("SSL") ? version : `TLS ${version}`, assetType: "protocol", protocol: { type: "tls", version }, nistQuantumLevel: 0 };
+      },
+      tlsCiphers: { name: "TLS cipher suite list", assetType: "protocol", protocol: { type: "tls" } },
+      tlsGroups: { name: "TLS key exchange groups", assetType: "protocol", protocol: { type: "tls" }, primitive: "key-agree", nistQuantumLevel: 0 },
+      certKey: { name: "TLS certificate key", assetType: "related-crypto-material", nistQuantumLevel: 0 }
+    };
+    WEAK_CIPHER_TOKEN = /(^|[:\s,_-])(RC4|DES|3DES|DES-CBC3|EDE3|MD5|NULL|EXPORT|EXP|aNULL|eNULL|ADH|AECDH|RC2|IDEA|SEED|PSK)(?=$|[:\s,_-])/i;
+    AEAD_SUITE = /GCM|CCM|CHACHA20|POLY1305/i;
+    CONCRETE_SUITE = /^(?:tls\.)?[A-Z0-9]+(?:[-_][A-Z0-9]+)+$/i;
+    CBC_SUITE = /_CBC_|(?:^|-)(?:AES(?:128|256)?|CAMELLIA(?:128|256)?|ARIA(?:128|256)?|SEED|IDEA)(?:-|$)/i;
+    MOZILLA_INTERMEDIATE = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305";
+  }
+});
+
+// src/engine/rules/util.ts
+function* all(re, text) {
+  const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  let m;
+  while (m = g.exec(text)) {
+    yield m;
+    if (m[0].length === 0) g.lastIndex++;
+  }
+}
+function versionLt(a, b) {
+  const pa = a.replace(/^[^\d]*/, "").split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
+  const pb = b.split(".").map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x !== y) return x < y;
+  }
+  return false;
+}
+function nearText(src2, offset) {
+  const line = lineOf(src2, offset);
+  return src2.split("\n").slice(Math.max(0, line - 3), line).join("\n");
+}
+function enclosingNames(ctx, offset) {
+  let fns = fnCache.get(ctx);
+  if (!fns) {
+    fns = functionsIn(ctx.file.content, ctx.code, ctx.file.language);
+    fnCache.set(ctx, fns);
+  }
+  const fn = enclosing(fns, offset) ?? (ctx.file.language === "js" ? jsHeaderBefore(ctx.code, offset) : null);
+  const before = ctx.code.slice(0, offset);
+  const classes = [...before.matchAll(/\b(?:class|struct|interface)\s+(\w+)/g)];
+  return [fn?.name ?? "", classes.length ? classes[classes.length - 1][1] : ""].filter(Boolean).join(" ");
+}
+function jsHeaderBefore(code2, offset) {
+  const lines7 = code2.slice(0, offset).split("\n").slice(-40).reverse();
+  for (const l of lines7) {
+    const m = l.match(/^\s*(?:(?:async|static|public|private|protected|get|set)\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^{]+)?\{\s*$/) ?? l.match(/\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)/) ?? l.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>)/) ?? l.match(/^\s*([A-Za-z_$][\w$]*)\s*:\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>)/);
+    if (m && !NOT_NAMES.has(m[1])) return { name: m[1] };
+  }
+  return null;
+}
+function hashSite(ctx, offset, alg) {
+  const line = lineOf(ctx.file.content, offset);
+  const after = ctx.file.content.split("\n").slice(line, line + 3).join("\n");
+  return { near: nearText(ctx.file.content, offset), names: enclosingNames(ctx, offset), path: ctx.file.path, alg, after };
+}
+function declaredNames(ctx) {
+  let fns = fnCache.get(ctx);
+  if (!fns) {
+    fns = functionsIn(ctx.file.content, ctx.code, ctx.file.language);
+    fnCache.set(ctx, fns);
+  }
+  return fns.map((f) => f.name).join(" ");
+}
+function tokenNear(ctx, offset) {
+  return `${nearText(ctx.file.content, offset)}
+${enclosingNames(ctx, offset)}`;
+}
+function weakSuiteFinding(o) {
+  if (!o.weak.length && !o.cbcOnly.length) return null;
+  const families = cipherFamilies(o.weak, o.cbcOnly.length > 0);
+  const what = o.what ?? "The cipher list";
+  const parts = [];
+  if (o.weak.length) parts.push(`${what} enables ${o.weak.join(", ")}, which have practical attacks (RC4 keystream biases, Sweet32 for 3DES and DES, no encryption for NULL, 40- and 56-bit keys for export suites).`);
+  if (o.cbcOnly.length) parts.push(`${o.weak.length ? "Every suite it enables is" : `${what} enables only`} CBC suites, with no AEAD suite (AES-GCM or ChaCha20-Poly1305) to negotiate. CBC suites in TLS 1.2 are MAC-then-encrypt and have a long history of padding-oracle attacks (Lucky13, POODLE-style).`);
+  parts.push("The Mozilla intermediate list replaces it and keeps compatibility with every client from the last decade.");
+  return {
+    ruleId: o.ruleId,
+    category: "weak-cipher",
+    tier: o.weak.length ? "broken" : "exposed",
+    severity: o.weak.length ? "high" : "medium",
+    title: o.weak.length ? "Weak TLS cipher suites enabled" : "TLS cipher list offers only CBC suites",
+    detail: parts.join(" "),
+    offset: o.offset,
+    match: o.match,
+    fix: o.fix,
+    asset: weakSuiteAsset(families),
+    data: { replacement: MOZILLA_INTERMEDIATE, families: families.join(",") }
+  };
+}
+var codemod, issue, none, FIXED_BY_OTHERS, PASSWORD_MIGRATION, fnCache, NOT_NAMES;
+var init_util = __esm({
+  "src/engine/rules/util.ts"() {
+    "use strict";
+    init_functions();
+    init_source();
+    init_assets();
+    codemod = (id) => ({ kind: "codemod", codemod: id });
+    issue = (reason) => ({ kind: "issue", reason });
+    none = { kind: "none" };
+    FIXED_BY_OTHERS = "The algorithm here is fixed by a protocol, a provider or this function's contract (it is named for the algorithm or marked as intentional), so changing it in place would break whoever produces or checks the value. Track the move with whoever defines the format, or replace the mechanism (for example SCRAM-SHA-256 instead of MD5 auth).";
+    PASSWORD_MIGRATION = "Passwords cannot be re-hashed in bulk because the plaintexts are unknown, and the rehash has to happen in your login handler where the stored hash is written. Migrate on login: verify the password against the stored legacy hash; if it matches, hash it again with Argon2id (or bcrypt), store that with a version marker, and use it from then on. New accounts get the new hash directly. After a set period, force a password reset for accounts that never logged in, then delete the legacy check.";
+    fnCache = /* @__PURE__ */ new WeakMap();
+    NOT_NAMES = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "with", "return", "function"]);
+  }
+});
+
+// src/engine/rules/deps.ts
+import { posix } from "node:path";
+function parseLockfile(f) {
+  const name = posix.basename(f.path);
+  const out = [];
+  const add2 = (ecosystem, n, v) => n && v && out.push({ ecosystem, name: ecosystem === "pypi" ? n.toLowerCase().replace(/_/g, "-") : n, version: v, lockfile: f.path });
+  try {
+    if (name === "package-lock.json" || name === "npm-shrinkwrap.json") {
+      const j = JSON.parse(f.content);
+      if (j.packages) {
+        for (const [k, v] of Object.entries(j.packages)) {
+          const i = k.lastIndexOf("node_modules/");
+          if (i >= 0 && v.version) add2("npm", k.slice(i + 13), v.version);
+        }
+      } else if (j.dependencies) {
+        const walk2 = (deps) => {
+          for (const [n, v] of Object.entries(deps)) {
+            if (v.version) add2("npm", n, v.version);
+            if (v.dependencies) walk2(v.dependencies);
+          }
+        };
+        walk2(j.dependencies);
+      }
+    } else if (name === "yarn.lock") {
+      for (const m of all(/^"?((?:@[^@\s"/]+\/)?[^@\s",]+)@[^\n]*:\n(?:[ \t]+[^\n]*\n)*?[ \t]+version:?\s+"?([^"\s]+)"?/m, f.content)) add2("npm", m[1], m[2]);
+    } else if (name === "pnpm-lock.yaml") {
+      for (const m of all(/^\s{2}['"]?\/?((?:@[^@/\s]+\/)?[^@\s'"/]+)@(\d[^:('"\s]*)/m, f.content)) add2("npm", m[1], m[2]);
+    } else if (/^requirements[\w.-]*\.txt$/i.test(name)) {
+      for (const m of all(/^\s*([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?\s*==\s*([\w.]+)/m, f.content)) add2("pypi", m[1], m[2]);
+    } else if (name === "poetry.lock") {
+      for (const m of all(/\[\[package\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nversion\s*=\s*"([^"]+)"/, f.content)) add2("pypi", m[1], m[2]);
+    } else if (name === "Pipfile.lock") {
+      const j = JSON.parse(f.content);
+      for (const section of ["default", "develop"]) for (const [n, v] of Object.entries(j[section] ?? {})) if (v.version) add2("pypi", n, v.version.replace(/^==/, ""));
+    } else if (name === "go.mod") {
+      for (const m of all(/^\s*(?:require\s+)?([\w.-]+\.[\w.-]+\/[^\s]+)\s+v(\d[^\s]*)/m, f.content)) add2("golang", m[1], m[2]);
+    }
+  } catch {
+  }
+  return out;
+}
+function depRules({ file, facts }) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const d of facts.dependencies) {
+    if (d.lockfile !== file.path) continue;
+    for (const a of ADVISORIES) {
+      if (a.ecosystem !== d.ecosystem || a.name !== d.name) continue;
+      if (a.below && !versionLt(d.version, a.below)) continue;
+      const key = `${d.name}@${d.version}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const idx = file.content.indexOf(d.ecosystem === "npm" && file.path.endsWith(".json") ? `node_modules/${d.name}"` : d.name);
+      out.push({
+        ruleId: `dep.${d.ecosystem}.${d.name}`,
+        category: "dependency",
+        tier: a.tier,
+        severity: a.severity,
+        title: `${a.title} (${d.version} installed)`,
+        detail: a.detail,
+        offset: Math.max(0, idx),
+        match: key,
+        fix: a.below ? issue(`Upgrade ${d.name} to ${a.below} or later; dependency upgrades are left to your update tooling so lockfiles stay consistent.`) : a.tier === "quantum" ? none : issue(`Replace ${d.name}.`),
+        data: { name: d.name, version: d.version, ecosystem: d.ecosystem }
+      });
+    }
+  }
+  return out;
+}
+var ADVISORIES;
+var init_deps = __esm({
+  "src/engine/rules/deps.ts"() {
+    "use strict";
+    init_util();
+    ADVISORIES = [
+      { ecosystem: "npm", name: "jsonwebtoken", below: "9.0.0", tier: "exposed", severity: "high", title: "jsonwebtoken below 9.0.0", detail: "Versions before 9.0.0 accept insecure key types and algorithm combinations (CVE-2022-23539, CVE-2022-23540, CVE-2022-23541). Upgrade to 9.x." },
+      { ecosystem: "npm", name: "express-jwt", below: "6.0.0", tier: "exposed", severity: "high", title: "express-jwt below 6.0.0", detail: "Versions before 6.0.0 do not require an algorithms list (CVE-2020-15084)." },
+      { ecosystem: "npm", name: "crypto-js", below: "4.2.0", tier: "exposed", severity: "high", title: "crypto-js below 4.2.0", detail: "PBKDF2 defaults to SHA-1 with one iteration (CVE-2023-46233). crypto-js is also discontinued; prefer node:crypto or Web Crypto." },
+      { ecosystem: "npm", name: "node-forge", below: "1.3.0", tier: "broken", severity: "high", title: "node-forge below 1.3.0", detail: "RSA PKCS#1 v1.5 signature verification can be forged (CVE-2022-24771, CVE-2022-24772)." },
+      { ecosystem: "npm", name: "elliptic", below: "6.6.1", tier: "broken", severity: "high", title: "elliptic below 6.6.1", detail: "Several ECDSA and EdDSA signature verification flaws (CVE-2024-42459, CVE-2024-42460, CVE-2024-42461, CVE-2024-48948)." },
+      { ecosystem: "npm", name: "jsrsasign", below: "11.0.0", tier: "exposed", severity: "high", title: "jsrsasign below 11.0.0", detail: "RSA PKCS#1 v1.5 decryption is open to the Marvin timing attack (CVE-2024-21484). RSA-only: no post-quantum path." },
+      { ecosystem: "npm", name: "jose", below: "4.15.5", tier: "exposed", severity: "medium", title: "jose below 4.15.5", detail: "JWE decompression can be abused for denial of service (CVE-2024-28176)." },
+      { ecosystem: "npm", name: "bcrypt", below: "5.0.0", tier: "exposed", severity: "medium", title: "bcrypt below 5.0.0", detail: "Passwords with embedded NUL bytes are truncated (CVE-2020-7689)." },
+      { ecosystem: "npm", name: "node-rsa", below: null, tier: "quantum", severity: "low", title: "node-rsa (RSA only)", detail: "RSA-only library defaulting to PKCS#1 v1.5, with no post-quantum path. Plan a move to node:crypto." },
+      { ecosystem: "npm", name: "md5", below: null, tier: "exposed", severity: "low", title: "md5 package", detail: "A standalone MD5 implementation. Fine for checksums; never for security." },
+      { ecosystem: "pypi", name: "pycrypto", below: null, tier: "broken", severity: "high", title: "pycrypto (unmaintained)", detail: "Unmaintained since 2013 with a known heap overflow (CVE-2013-7459). Replace with pycryptodome or cryptography." },
+      { ecosystem: "pypi", name: "pyjwt", below: "2.4.0", tier: "exposed", severity: "high", title: "PyJWT below 2.4.0", detail: "Algorithm confusion with some key types (CVE-2022-29217). Upgrade to 2.4.0 or later." },
+      { ecosystem: "pypi", name: "python-jose", below: "3.4.0", tier: "exposed", severity: "high", title: "python-jose below 3.4.0", detail: "Algorithm confusion and JWE decompression issues (CVE-2024-33663, CVE-2024-33664)." },
+      { ecosystem: "pypi", name: "rsa", below: "4.7", tier: "exposed", severity: "medium", title: "rsa below 4.7", detail: "Bleichenbacher-style timing attack on decryption (CVE-2020-25658). RSA-only: no post-quantum path." },
+      { ecosystem: "pypi", name: "ecdsa", below: null, tier: "exposed", severity: "medium", title: "python-ecdsa", detail: "Vulnerable to the Minerva timing attack and the maintainers will not fix it (CVE-2024-23342). Use cryptography." },
+      { ecosystem: "pypi", name: "cryptography", below: "42.0.4", tier: "exposed", severity: "medium", title: "cryptography below 42.0.4", detail: "NULL dereference in PKCS#12 handling (CVE-2024-26130). Upgrade; newer releases also add ML-KEM support." },
+      { ecosystem: "golang", name: "github.com/dgrijalva/jwt-go", below: null, tier: "broken", severity: "high", title: "dgrijalva/jwt-go (archived)", detail: "Archived with an unfixed audience-check bypass (CVE-2020-26160). Move to github.com/golang-jwt/jwt/v5." },
+      { ecosystem: "golang", name: "github.com/golang-jwt/jwt/v4", below: "4.5.2", tier: "exposed", severity: "medium", title: "golang-jwt v4 below 4.5.2", detail: "Excessive memory allocation while parsing headers (CVE-2025-30204)." },
+      { ecosystem: "golang", name: "github.com/golang-jwt/jwt/v5", below: "5.2.2", tier: "exposed", severity: "medium", title: "golang-jwt v5 below 5.2.2", detail: "Excessive memory allocation while parsing headers (CVE-2025-30204)." },
+      { ecosystem: "golang", name: "golang.org/x/crypto", below: "0.35.0", tier: "exposed", severity: "medium", title: "golang.org/x/crypto below 0.35.0", detail: "SSH authorization bypass and denial of service fixes (CVE-2024-45337, CVE-2025-22869)." }
+    ];
+  }
+});
+
+// src/engine/scope.ts
+function scopeOf(f) {
+  return DEFAULT_ON.includes(f.category) ? "default" : "advisory";
+}
+function splitScope(findings) {
+  const out = { findings: [], advisory: [] };
+  for (const f of findings) (isAdvisory(f) ? out.advisory : out.findings).push(f);
+  return out;
+}
+var DEFAULT_ON, isAdvisory, ADVISORY_SUMMARY, SCOPE_STATEMENT;
+var init_scope = __esm({
+  "src/engine/scope.ts"() {
+    "use strict";
+    DEFAULT_ON = ["pq-key-exchange", "pq-inventory", "weak-cipher"];
+    isAdvisory = (f) => scopeOf(f) === "advisory";
+    ADVISORY_SUMMARY = "General crypto hygiene outside the post-quantum scope. Off by default, informational only: never a pull request or issue, and never part of the grade.";
+    SCOPE_STATEMENT = "Keytate Fix covers post-quantum readiness: TLS key exchange without a hybrid ML-KEM group, the inventory of classical public-key cryptography (RSA, ECDH, ECDSA), and broken symmetric ciphers and TLS cipher suites. It is not a general crypto linter.";
+  }
+});
+
+// src/engine/types.ts
+var TIERS, TIER_LABEL, SEVERITIES;
+var init_types = __esm({
+  "src/engine/types.ts"() {
+    "use strict";
+    TIERS = ["broken", "exposed", "quantum"];
+    TIER_LABEL = {
+      broken: "Broken now",
+      exposed: "AI and implementation exposed",
+      quantum: "Quantum exposed"
+    };
+    SEVERITIES = ["critical", "high", "medium", "low", "info"];
+  }
+});
+
+// src/engine/cbom.ts
+import { randomUUID } from "node:crypto";
+function purl(d) {
+  const name = d.ecosystem === "npm" && d.name.startsWith("@") ? `%40${d.name.slice(1)}` : d.name;
+  return `pkg:${PURL_TYPE[d.ecosystem]}/${name}@${d.ecosystem === "golang" ? "v" : ""}${d.version}`;
+}
+function cryptoProperties(a) {
+  if (a.assetType === "protocol") {
+    return { assetType: "protocol", protocolProperties: { type: a.protocol?.type ?? "tls", ...a.protocol?.version ? { version: a.protocol.version } : {} } };
+  }
+  if (a.assetType === "related-crypto-material") {
+    return { assetType: "related-crypto-material", relatedCryptoMaterialProperties: { type: "private-key" } };
+  }
+  return {
+    assetType: "algorithm",
+    algorithmProperties: {
+      primitive: a.primitive ?? "unknown",
+      ...a.parameterSet ? { parameterSetIdentifier: a.parameterSet } : {},
+      ...a.mode ? { mode: a.mode } : {},
+      ...a.functions ? { cryptoFunctions: a.functions } : {},
+      ...a.classicalLevel != null ? { classicalSecurityLevel: a.classicalLevel } : {},
+      ...a.nistQuantumLevel != null ? { nistQuantumSecurityLevel: a.nistQuantumLevel } : {}
+    }
+  };
+}
+function pqProperties(findings) {
+  const byUse = /* @__PURE__ */ new Map();
+  for (const f of findings) if (f.category === "pq-inventory" && f.data?.pqUse && !byUse.has(String(f.data.pqUse))) byUse.set(String(f.data.pqUse), f);
+  return [...byUse.entries()].flatMap(([use, f]) => [
+    { name: "keytate:pq-use", value: use },
+    { name: `keytate:pq-recommendation:${use}`, value: String(f.data?.pqPath ?? "") },
+    { name: `keytate:pq-standard:${use}`, value: String(f.data?.pqStandard ?? "") }
+  ]);
+}
+function byAssetName(findings) {
+  const byAsset = /* @__PURE__ */ new Map();
+  for (const f of findings) {
+    if (!f.asset) continue;
+    const key = f.asset.name;
+    const entry = byAsset.get(key) ?? { asset: f.asset, findings: [] };
+    entry.findings.push(f);
+    byAsset.set(key, entry);
+  }
+  return [...byAsset.values()];
+}
+function buildCbom(opts) {
+  const cryptoComponents = byAssetName(opts.findings).map(({ asset, findings }) => {
+    const worst2 = TIERS.find((t) => findings.some((f) => f.tier === t)) ?? "quantum";
+    const maxScore = Math.max(...findings.map((f) => f.score));
+    const contexts = [...new Set(findings.flatMap((f) => f.contexts))];
+    return {
+      type: "cryptographic-asset",
+      "bom-ref": `crypto/${asset.assetType}/${slug(asset.name)}`,
+      name: asset.name,
+      cryptoProperties: cryptoProperties(asset),
+      evidence: {
+        occurrences: findings.map((f) => ({ location: f.file, line: f.line, additionalContext: f.ruleId }))
+      },
+      properties: [
+        { name: "keytate:tier", value: worst2 },
+        { name: "keytate:max-risk-score", value: String(maxScore) },
+        ...contexts.length ? [{ name: "keytate:protects", value: contexts.join(",") }] : [],
+        ...pqProperties(findings)
+      ]
+    };
+  });
+  const nonProductionComponents = byAssetName(opts.nonProduction ?? []).map(({ asset, findings }) => ({
+    type: "cryptographic-asset",
+    "bom-ref": `crypto/${asset.assetType}/${slug(asset.name)}/non-production`,
+    name: asset.name,
+    cryptoProperties: cryptoProperties(asset),
+    evidence: {
+      occurrences: findings.map((f) => ({ location: f.file, line: f.line, additionalContext: `${f.ruleId} (non-production: ${f.nonProduction ?? "non-production"})` }))
+    },
+    properties: [
+      { name: "keytate:scope", value: "non-production" },
+      { name: "keytate:priority", value: "low" },
+      ...[...new Set(findings.map((f) => (f.nonProduction ?? "").replace(/:.*$/, "")).filter(Boolean))].map((r) => ({ name: "keytate:non-production-reason", value: r }))
+    ]
+  }));
+  const advisoryComponents = byAssetName(opts.advisory ?? []).map(({ asset, findings }) => ({
+    type: "cryptographic-asset",
+    "bom-ref": `crypto/${asset.assetType}/${slug(asset.name)}/advisory`,
+    name: asset.name,
+    cryptoProperties: cryptoProperties(asset),
+    evidence: {
+      occurrences: findings.map((f) => ({ location: f.file, line: f.line, additionalContext: `${f.ruleId} (advisory)` }))
+    },
+    properties: [
+      { name: "keytate:scope", value: "advisory" },
+      { name: "keytate:display", value: "collapsed" },
+      { name: "keytate:counts-toward-grade", value: "false" },
+      ...[...new Set(findings.map((f) => f.category))].map((c) => ({ name: "keytate:advisory-category", value: c }))
+    ]
+  }));
+  const libs = /* @__PURE__ */ new Map();
+  for (const d of opts.dependencies) if (CRYPTO_LIBS.has(d.name)) libs.set(purl(d), d);
+  const libraryComponents = [...libs.entries()].map(([p, d]) => ({
+    type: "library",
+    "bom-ref": p,
+    name: d.name,
+    version: d.version,
+    purl: p,
+    evidence: { occurrences: [{ location: d.lockfile }] }
+  }));
+  const rootRef = `repo/${slug(opts.repo)}`;
+  return {
+    $schema: "http://cyclonedx.org/schema/bom-1.6.schema.json",
+    bomFormat: "CycloneDX",
+    specVersion: "1.6",
+    serialNumber: `urn:uuid:${randomUUID()}`,
+    version: 1,
+    metadata: {
+      timestamp: (opts.timestamp ?? /* @__PURE__ */ new Date()).toISOString(),
+      tools: { components: [{ type: "application", name: TOOL.name, version: TOOL.version }] },
+      component: { type: "application", "bom-ref": rootRef, name: opts.repo, version: opts.commit.slice(0, 12) },
+      properties: [
+        { name: "keytate:scope-statement", value: SCOPE_STATEMENT },
+        { name: "keytate:advisory", value: opts.advisory ? `on: ${ADVISORY_SUMMARY}` : "off" }
+      ]
+    },
+    components: [...cryptoComponents, ...libraryComponents, ...nonProductionComponents, ...advisoryComponents],
+    dependencies: [{ ref: rootRef, dependsOn: [...cryptoComponents.map((c) => c["bom-ref"]), ...libraryComponents.map((c) => c["bom-ref"]), ...nonProductionComponents.map((c) => c["bom-ref"]), ...advisoryComponents.map((c) => c["bom-ref"])] }]
+  };
+}
+var TOOL, CRYPTO_LIBS, slug, PURL_TYPE;
+var init_cbom = __esm({
+  "src/engine/cbom.ts"() {
+    "use strict";
+    init_deps();
+    init_scope();
+    init_types();
+    TOOL = { name: "keytate-fix", version: "0.1.0" };
+    CRYPTO_LIBS = /* @__PURE__ */ new Set([
+      ...ADVISORIES.map((a) => a.name),
+      "bcrypt",
+      "bcryptjs",
+      "argon2",
+      "scrypt-js",
+      "tweetnacl",
+      "libsodium-wrappers",
+      "@noble/hashes",
+      "@noble/curves",
+      "@noble/post-quantum",
+      "node-jose",
+      "jwk-to-pem",
+      "jwks-rsa",
+      "openpgp",
+      "sshpk",
+      "selfsigned",
+      "@peculiar/webcrypto",
+      "pycryptodome",
+      "pycryptodomex",
+      "pynacl",
+      "passlib",
+      "argon2-cffi",
+      "bcrypt",
+      "pyopenssl",
+      "paramiko",
+      "authlib",
+      "itsdangerous",
+      "oqs",
+      "liboqs-python",
+      "golang.org/x/crypto",
+      "github.com/cloudflare/circl",
+      "github.com/open-quantum-safe/liboqs-go",
+      "filippo.io/age",
+      "github.com/lestrrat-go/jwx",
+      "github.com/lestrrat-go/jwx/v2",
+      "github.com/go-jose/go-jose/v4",
+      "gopkg.in/square/go-jose.v2"
+    ]);
+    slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    PURL_TYPE = { npm: "npm", pypi: "pypi", golang: "golang" };
+  }
+});
+
+// src/engine/context.ts
+function dataContexts(path, around) {
+  const out = [];
+  for (const [ctx, re] of Object.entries(CONTEXT_PATTERNS)) {
+    if (re.test(path) || re.test(around)) out.push(ctx);
+  }
+  return out;
+}
+function namedForAlgorithm(names, alg) {
+  return alg === "md5" ? /md5/i.test(names) : /sha-?1(?!\d)|sha1/i.test(names.replace(/sha1\d+/gi, ""));
+}
+function hashUse(around, site = {}) {
+  if (/usedforsecurity["']?\s*[:=]\s*False/.test(around)) return "non-security";
+  if (HIBP.test(around) || HIBP.test(site.names ?? "") || /(?:^|\/)(?:hibp|pwn(?:ed)?)[^/]*$/i.test(site.path ?? "")) return "non-security";
+  if (site.near != null && JUSTIFIED.test(site.near.split("\n").pop() ?? "")) return "non-security";
+  if (EXTERNAL.test(around)) return "integrity-external";
+  if (site.near != null && COUNTER_KEY.test(site.after ?? "") && !PASSWORD.test(site.near.split("\n").pop() ?? "")) return "non-security";
+  if (PASSWORD.test(around)) return "password";
+  if (fixedByProtocol(site)) return "integrity-external";
+  const here = `${site.near ?? ""}
+${site.names ?? ""}`;
+  if (site.near != null && (NON_SECURITY.test(here) || NON_SECURITY_NEAR.test(here) || HEADER_FIELD.test(site.after ?? "") || TO_NUMBER.test(site.near) || READS_FILE.test(site.after ?? ""))) return "non-security";
+  if (site.near != null && (UNIQUE.test(here) || IDENTIFIER.test(here)) && !SECURITY.test(here) && !RESET.test(here) && !SIGN.test(here) && !PASSWORD.test(here)) return "non-security";
+  if (site.alg && site.names && namedForAlgorithm(site.names, site.alg)) return "integrity-external";
+  if (SECURITY.test(around) || RESET.test(around) || SIGN.test(around)) return "security";
+  if (NON_SECURITY.test(around)) return "non-security";
+  return "unknown";
+}
+function fixedByProtocol(site) {
+  const here = `${site.near ?? ""}
+${site.names ?? ""}
+${site.path ?? ""}`;
+  if (PROTOCOL.test(here) || SUPPRESSED.test(site.near ?? "")) return true;
+  return !!site.path && INTEGRATION_PATH.test(site.path);
+}
+function fixedByOthers(site) {
+  return fixedByProtocol(site) || !!(site.alg && site.names && namedForAlgorithm(site.names, site.alg));
+}
+function isTokenContext(near, path = "") {
+  if (JUSTIFIED.test(near)) return false;
+  if (NOT_SECRET.test(near)) return false;
+  const code2 = near.replace(/(?<![:\w])\/\/[^\n]*|\/\*[\s\S]*?\*\/|^\s*\*[^\n]*|(?:^|\s)#\s[^\n]*/gm, "");
+  if (TOKEN_WORDS.test(code2) || RESET.test(code2)) return true;
+  return /(^|[^a-z])dns([^a-z]|$)/i.test(`${path}
+${near}`) && /\bid\b|\[["']id["']\]/.test(near);
+}
+function looksLikeBrowser(path, code2) {
+  if (/^\s*['"]use client['"]/m.test(code2)) return true;
+  if (/(^|\/)(public|static|www|client|frontend|browser|components)\//i.test(path)) return true;
+  if (FRONTEND_ROOT.test(path)) return true;
+  if (/\.(?:vue|svelte)$/.test(path)) return true;
+  if (/\bfrom\s+['"](?:react-dom(?:\/client)?|vue|svelte|@angular\/core|preact)['"]/.test(code2)) return true;
+  if (/\bimport\.meta\.env\.VITE_/.test(code2)) return true;
+  if (/\bwindow\.|\bdocument\.|\blocalStorage\b/.test(code2)) return true;
+  return false;
+}
+var CONTEXT_PATTERNS, PASSWORD, JUSTIFIED, SECURITY, RESET, SIGN, NON_SECURITY, NON_SECURITY_NEAR, READS_FILE, TO_NUMBER, COUNTER_KEY, UNIQUE, IDENTIFIER, HIBP, HEADER_FIELD, EXTERNAL, PROTOCOL, SUPPRESSED, INTEGRATION_PATH, NOT_SECRET, TOKEN_WORDS, FRONTEND_ROOT;
+var init_context = __esm({
+  "src/engine/context.ts"() {
+    "use strict";
+    CONTEXT_PATTERNS = {
+      auth: /auth|login|logon|\bsign_?in\b|session|jwt|oauth|sso|password|passwd|credential|apikey|api_key|token|mfa|otp|2fa/i,
+      payments: /payment|billing|stripe|checkout|card|invoice|charge|paypal|braintree|refund|payout|wallet|iban|ledger/i,
+      pii: /\b(user|users|profile|customer|patient|member)s?\b|ssn|social_security|email|address|birth|dob|phone|passport|kyc|medical|health|gdpr|pii/i
+    };
+    PASSWORD = /pass(word|wd)\b|\bpass\b(?=\s*[=:,)\]])|pwd|passphrase|credential/i;
+    JUSTIFIED = /(?:nolint|NOSONAR|nosec|noqa|nosemgrep)[^\n]*(?:not (?:a |used (?:as a |for )?)?(?:secret|security|cryptograph)|stable id|\bid\b|identifier|naming|checksum|look(?:s|ed)? (?:pictures |it )?up|false positive|never as a secret|own id scheme)|false positive[^\n]*(?:NOSONAR|nosemgrep)/i;
+    SECURITY = /token|signature|verify|auth|session|secret|hmac|csrf|nonce|api_?key|otp|cookie/i;
+    RESET = /(?<![a-zA-Z])[rR]eset|Reset/;
+    SIGN = /(?:^|[^a-zA-Z])[sS]ign|Sign/;
+    NON_SECURITY = /etag|cache|checksum|fingerprint|dedupe|dedup|content[-_]?hash|file_?hash|filename|gravatar|avatar|cache_?key|bucket|shard|partition|color|colour|content[-_]?md5|amz-[\w-]*md5/i;
+    NON_SECURITY_NEAR = /hexdigest\(\)\s*\[\s*\d*\s*:\s*\d+\s*\]|Sprintf\(\s*"%x"[^\n]*\)\s*\[\s*\d*\s*:\s*\d+\s*\]|rendezvous|\bweight|locator|hash_?check|HashCheck|file_?path|\bfiles?\b|filestream|stream\b|asset|bundle|\bversion\b|ByFile|read_?file|readFileSync|ReadAllBytes|File\.Open|OpenRead|ioutil\.ReadFile|os\.ReadFile/i;
+    READS_FILE = /createReadStream|readFileSync|open\([^)]*['"]rb['"]|os\.Open\(|Files\.newInputStream/;
+    TO_NUMBER = /\bint\s*\([^\n]*\.hexdigest\(\)\s*,\s*16\s*\)|parseInt\s*\([^\n]*digest\(\s*['"]hex['"]\s*\)[^\n]*,\s*16\s*\)|binary\.(?:Big|Little)Endian\.Uint(?:32|64)\(/;
+    COUNTER_KEY = /TokenBucket|rate_?limit|ratelimit|throttle|\bcache\.(?:get|set|add|incr)|redis\.(?:get|set|incr)|\.incr\(/i;
+    UNIQUE = /unique/i;
+    IDENTIFIER = /uuid|guid|\bids?\b|_ids?\b|[a-z]Ids?\b|identifier|object_?id|oid\b|txn|transaction_?id|\bname\b|[a-z]Name\b|_name\b|\bslug\b|\bkey_?for\b|cache_?key|lookup_?key|map_?key|build_?(?:hash|id)|digest_?(?:of|for)_?(?:file|blob|content|package|artifact)|\bblob\b|artifact|package|registry|\bnpm\b|\bmaven\b|\brpm\b|\bapk\b|\bdeb\b|\bgit\b/i;
+    HIBP = /pwnedpasswords|haveibeenpwned|hibp|k-?anonymity|\bpwned|Pwned/i;
+    HEADER_FIELD = /\.(?:Set|Add|set|append|setHeader|put)\s*\(\s*["']?[\w-]*MD5\w*["']?\s*,|content-md5/i;
+    EXTERNAL = /x-hub-signature\b|x-twilio-signature|x-slack-signature|x-shopify-hmac|sendgrid|mailgun|aws4|oauth_signature|hmac-sha1|\bpartners?\b|third[- ]part(y|ies)|\boutgoing\b/i;
+    PROTOCOL = /cram[-_]?md5|digest[-_]?md5|ntlm|scram|\bsasl|apop|xmldsig|w3\.org\/2000\/09|oauth|signature[-_]?v2|sigv2|presign|htpasswd|kerberos|known_?hosts|ssh|mysql_?native|webhook|payment[-_]?sign|paysign/i;
+    SUPPRESSED = /noqa:?\s*S3(?:03|24)|nosec|insecure-hash|hashlib-insecure|NOSONAR|gosec|G401|G505|CA5350|CA5351/i;
+    INTEGRATION_PATH = /(^|\/)(backends|providers|integrations|apis|connectors|gateways?)\//i;
+    NOT_SECRET = /\bnot (?:a |used (?:as a |for )?)?(?:secret|security|cryptograph\w*)\b/i;
+    TOKEN_WORDS = /token|secret|passw(?:or)?d|passwd|\bpwd|nonce|salt|\botp\b|csrf|session|api_?key|apikey|access_?key|private_?key|secret_?key|signing_?key|auth_?code|invite|verification|credential|\b(?:otp|pin|code)\s*[:=]/i;
+    FRONTEND_ROOT = /(?:^|\/)(?:web|webapp|web-?app|web-?ui|ui|www|frontend|client|dashboard|spa)(?:[-_]\w+)?\/src\/|(?:^|\/)(?:apps|packages)\/(?:web|webapp|ui|frontend|client|dashboard|spa)(?:[-_]\w+)?\//i;
+  }
+});
+
+// src/engine/pq.ts
+function goPqGroupFor(inner) {
+  const items = inner.split(",").map((s) => s.trim()).filter(Boolean);
+  return items.length > 0 && items.every((i) => /^tls\.CurveP(?:256|384|521)$/.test(i)) ? "SecP256r1MLKEM768" : "X25519MLKEM768";
+}
+function opensslPqGroupFor(list) {
+  const items = list.split(/[:/]/).map((s) => s.trim().replace(/^[?*]+/, "")).filter(Boolean);
+  return items.length > 0 && items.every((i) => OPENSSL_NIST.test(i)) ? "SecP256r1MLKEM768" : "X25519MLKEM768";
+}
+function nodeSupportsPq(v) {
+  const major = Math.floor(v / 1e3);
+  const minor = v % 1e3;
+  return major >= 25 || major === 24 && minor >= 5 || major === 22 && minor >= 20;
+}
+function imageHasOpenssl35(tag) {
+  if (/trixie|forky/i.test(tag)) return true;
+  if (/bookworm|bullseye|buster/i.test(tag)) return false;
+  const alpine = tag.match(/alpine(\d+)\.(\d+)/i);
+  return !!alpine && (Number(alpine[1]) > 3 || Number(alpine[1]) === 3 && Number(alpine[2]) >= 22);
+}
+function nginxTagHasOpenssl35(tag) {
+  if (/trixie|forky|bookworm|bullseye|buster|alpine\d/i.test(tag)) return imageHasOpenssl35(tag);
+  const alpine = /alpine/i.test(tag);
+  const v = tag.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  if (!v) return /^(latest|mainline|stable|alpine|alpine-slim|perl|otel)\b/i.test(tag);
+  const [maj, min, patch] = [Number(v[1]), v[2] != null ? Number(v[2]) : 999, v[3] != null ? Number(v[3]) : 999];
+  if (maj !== 1) return maj > 1;
+  if (min >= 30) return true;
+  if (min === 29) return patch >= (alpine ? 1 : 2);
+  return false;
+}
+function relatedDir(dir, path) {
+  if (!dir || !path) return true;
+  return dir.split("/")[0] === path.split("/")[0];
+}
+function pqRuntime(lang, facts, path, opts = {}) {
+  switch (lang) {
+    case "go": {
+      const group = opts.goGroup ?? "X25519MLKEM768";
+      const minor = nearest(facts.goMinorByDir, path);
+      if (minor != null && minor >= GO_PQ_GROUPS[group]) return { ok: true, declared: `go 1.${minor}` };
+      return { ok: false, declared: minor != null ? `go.mod declares go 1.${minor}` : null, need: group === "X25519MLKEM768" ? NEED.go : NEED.goNist };
+    }
+    case "js": {
+      const electron = nearest(facts.electronByDir ?? {}, path);
+      if (electron != null) return { ok: false, declared: `this is an Electron app (electron ${electron}), whose TLS uses Electron's BoringSSL rather than the declared Node`, need: "an Electron release whose BoringSSL knows X25519MLKEM768; check it, then add the group by hand" };
+      const v = nearest(facts.nodeVersionByDir ?? {}, path);
+      if (v != null && nodeSupportsPq(v)) return { ok: true, declared: `Node ${nodeLabel(v)}` };
+      return { ok: false, declared: v != null ? `the lowest declared Node version is ${nodeLabel(v)}` : null, need: NEED.js };
+    }
+    case "java": {
+      const v = nearest(facts.javaMajorByDir ?? {}, path);
+      if (v != null && v >= 27) return { ok: true, declared: `Java ${v}` };
+      return { ok: false, declared: v != null ? `the build declares Java ${v}` : null, need: NEED.java };
+    }
+    case "caddy": {
+      const v = facts.caddyVersion;
+      const [maj, min] = (v ?? "0.0").split(".").map(Number);
+      if (v && (maj > 2 || maj === 2 && min >= 10)) return { ok: true, declared: `caddy:${v}` };
+      if (!v && facts.caddyFloatingTag) return { ok: true, declared: `caddy:${facts.caddyFloatingTag} (a floating tag; it pulls the newest Caddy 2 release, 2.10 or later)` };
+      return { ok: false, declared: v ? `the caddy image is ${v}` : null, need: NEED.caddy };
+    }
+    case "nginx":
+    case "apache": {
+      const img = lang === "nginx" ? "nginx" : "httpd";
+      const one = lang === "nginx" ? facts.nginxImage : facts.apacheImage;
+      const all2 = (lang === "nginx" ? facts.nginxImages : facts.apacheImages) ?? (one ? [{ dir: "", tag: one }] : []);
+      const built = ((lang === "nginx" ? facts.nginxBuiltDirs : facts.apacheBuiltDirs) ?? []).filter((d) => relatedDir(d, path));
+      if (built.length) return { ok: false, declared: `${built[0] || "the repo root"} builds ${img} itself, so no image tag says which OpenSSL it links`, need: NEED.openssl };
+      const tags = [...new Set(all2.filter((i) => relatedDir(i.dir, path)).map((i) => i.tag))];
+      const has35 = (t) => lang === "nginx" ? nginxTagHasOpenssl35(t) : imageHasOpenssl35(t);
+      const old = tags.find((t) => !has35(t));
+      if (tags.length && !old) return { ok: true, declared: tags.map((t) => `${img}:${t}`).join(", ") };
+      return { ok: false, declared: old ? `the image ${img}:${old} does not pin an OpenSSL 3.5+ base` : null, need: NEED.openssl };
+    }
+    default:
+      return { ok: false, declared: null, need: "a TLS library with X25519MLKEM768 (OpenSSL 3.5+)" };
+  }
+}
+function pqRuntimeReason(r, how, group = PQ_GROUP) {
+  return `Adding ${group} needs ${r.need}. ${r.declared ? `In this repo ${r.declared}.` : "This repo does not declare a version."} Listing a group the runtime does not know can stop the server from starting, so this is not an automatic change. Once the minimum is declared: ${how}`;
+}
+function pqUse(asset, title) {
+  if (asset?.assetType === "related-crypto-material" || /certificate/i.test(title)) return "certificate";
+  if (asset?.primitive === "key-agree" || /key agreement|ecdh|diffie|x25519|x448/i.test(title)) return "key-exchange";
+  if (/encrypt/i.test(title) && /sign/i.test(title)) return "key-generation";
+  if (asset?.primitive === "signature" || /sign|jwt|verify/i.test(title)) return "signature";
+  if (/encrypt|decrypt|oaep|key transport|wrap/i.test(title)) return "key-transport";
+  return "key-generation";
+}
+function pqPath(use, lang, assetName = "") {
+  const lib = LIB[lang];
+  switch (use) {
+    case "key-exchange":
+      return { path: `Hybrid ML-KEM-768 with X25519 (X25519MLKEM768), keeping the classical exchange during the transition${lib?.kem ? `; available as ${lib.kem}` : ""}. For TLS, enable the X25519MLKEM768 group instead.`, standard: "FIPS 203 (ML-KEM)" };
+    case "key-transport":
+      return { path: `Replace RSA key transport with ML-KEM-768 in a hybrid KEM (X25519MLKEM768, or HPKE with an ML-KEM suite)${lib?.kem ? `; available as ${lib.kem}` : ""}. Re-encrypt long-lived secrets first: they are the harvest-now-decrypt-later target.`, standard: "FIPS 203 (ML-KEM)" };
+    case "signature":
+      return { path: `ML-DSA-65 for new signatures, dual-signed (composite) alongside ${assetName || "the classical signature"} until every verifier understands it${lib?.sig ? `; available as ${lib.sig}` : ""}. Use SLH-DSA for long-lived roots and firmware. Short-lived signatures (sessions, JWTs under a day) can move last.`, standard: "FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA)" };
+    case "certificate":
+      return { path: "Keep the RSA/ECDSA certificate: public CAs do not issue post-quantum certificates yet. Turn on X25519MLKEM768 key exchange now, which protects recorded traffic; plan ML-DSA certificates when the CA/Browser Forum allows them.", standard: "FIPS 203 now; FIPS 204 certificates later" };
+    case "key-generation":
+      return { path: `Find what the key is used for. Signing keys move to ML-DSA-65; encryption or key-agreement keys move to ML-KEM-768 in a hybrid with X25519${lib?.kem ? ` (${lib.kem})` : ""}.`, standard: "FIPS 203 / FIPS 204" };
+  }
+}
+function withPqPath(f) {
+  if (f.category !== "pq-inventory") return f;
+  const use = pqUse(f.asset, f.title);
+  const { path, standard } = pqPath(use, f.language, f.asset?.name);
+  return { ...f, data: { ...f.data ?? {}, pqUse: use, pqPath: path, pqStandard: standard }, fix: { kind: "issue", reason: path } };
+}
+var PQ_GROUP, GO_PQ_GROUPS, OPENSSL_NIST, nodeLabel, NEED, USE_LABEL, LIB, pqUseLabel;
+var init_pq = __esm({
+  "src/engine/pq.ts"() {
+    "use strict";
+    init_facts();
+    PQ_GROUP = "X25519MLKEM768";
+    GO_PQ_GROUPS = { X25519MLKEM768: 24, SecP256r1MLKEM768: 26 };
+    OPENSSL_NIST = /^(?:prime256v1|secp256r1|secp384r1|secp521r1|P-256|P-384|P-521)$/i;
+    nodeLabel = (v) => v % 1e3 === 999 ? `${Math.floor(v / 1e3)} (latest)` : `${Math.floor(v / 1e3)}.${v % 1e3}`;
+    NEED = {
+      go: "Go 1.24 or later (go.mod `go 1.24`)",
+      goNist: "Go 1.26 or later (go.mod `go 1.26`), the first release with tls.SecP256r1MLKEM768, the hybrid group for NIST-only curve lists",
+      js: "Node.js 24.5+ or 22.20+ (they bundle OpenSSL 3.5); declare it in package.json `engines.node`, .nvmrc or the node image tag",
+      java: "JDK 27 or later (JEP 527)",
+      caddy: "Caddy 2.10 or later (pin the caddy image to 2.10+)",
+      openssl: "a server built against OpenSSL 3.5 or later; pin an image on Debian 13 (trixie) or Alpine 3.22+ so the repo declares it"
+    };
+    USE_LABEL = {
+      "key-exchange": "Key exchange",
+      "key-transport": "Key transport / encryption",
+      signature: "Signature",
+      "key-generation": "Key generation or mixed use (not determined)",
+      certificate: "TLS certificate"
+    };
+    LIB = {
+      go: { kem: "crypto/mlkem (Go 1.24+)" },
+      js: { kem: "crypto.encapsulate / crypto.decapsulate with ML-KEM keys (Node 24.7+)" },
+      java: { kem: 'KEM.getInstance("ML-KEM") (JDK 24+, JEP 496)', sig: 'Signature.getInstance("ML-DSA") (JDK 24+, JEP 497)' }
+    };
+    pqUseLabel = (u) => USE_LABEL[u] ?? u;
+  }
+});
+
+// src/engine/facts.ts
+import { dirname, posix as posix2 } from "node:path";
+function nearest(map, path) {
+  let d = dirOf(path);
+  for (; ; ) {
+    if (d in map) return map[d];
+    if (d === "") return null;
+    const up = posix2.dirname(d);
+    d = up === "." ? "" : up;
+  }
+}
+function nodeMajorFromRange(range) {
+  const m = range.match(/(\d+)/);
+  return m ? Number(m[1]) : null;
+}
+function dotnetMajor(tfm) {
+  const core = tfm.match(/^net(?:coreapp)?(\d+)\.\d/i);
+  if (core) return Number(core[1]);
+  if (/^net(standard)?\d/i.test(tfm)) return 0;
+  return null;
+}
+function nodeVersionFrom(text, kind) {
+  const t = text.trim().replace(/^v/, "");
+  if (kind === "range") {
+    const lows = t.split("||").map((part) => {
+      const m2 = part.match(/(\d+)(?:\.(\d+|x|\*))?/);
+      return m2 ? nodeVersionCode(Number(m2[1]), /^\d+$/.test(m2[2] ?? "") ? Number(m2[2]) : 0) : null;
+    });
+    const vals = lows.filter((v) => v != null);
+    return vals.length ? Math.min(...vals) : null;
+  }
+  const m = t.match(/^(\d+)(?:\.(\d+))?/);
+  if (!m) return null;
+  return nodeVersionCode(Number(m[1]), m[2] != null ? Number(m[2]) : 999);
+}
+function javaVersionFromBuild(content) {
+  const found = [];
+  const res = [
+    /<(?:maven\.compiler\.(?:release|source|target)|java\.version|release|source|target|jdk\.version)>\s*(?:1\.)?(\d+)\s*</g,
+    /JavaLanguageVersion\.of\(\s*(\d+)\s*\)/g,
+    /jvmToolchain\(\s*(\d+)\s*\)/g,
+    /(?:source|target)Compatibility\s*=\s*(?:JavaVersion\.VERSION_(?:1_)?(\d+)|['"]?(?:1\.)?(\d+))/g
+  ];
+  for (const re of res) for (const m of content.matchAll(re)) found.push(Number(m[1] ?? m[2]));
+  const ok2 = found.filter((n) => n >= 5 && n < 100);
+  return ok2.length ? Math.min(...ok2) : null;
+}
+function collectFacts(files, facts) {
+  const out = { nodeMajorByDir: {}, goMinorByDir: {}, dotnetByDir: {}, goJwtByDir: {}, caddyVersion: null, jwtAlgs: { js: [], python: [], go: [] }, dependencies: [], nodeVersionByDir: {}, javaMajorByDir: {}, nginxImage: null, apacheImage: null };
+  const nodeV = out.nodeVersionByDir;
+  const javaV = out.javaMajorByDir;
+  for (const f of facts) {
+    const dir = dirOf(f.path);
+    const name = posix2.basename(f.path);
+    if (name === "package.json") {
+      try {
+        const pkg = JSON.parse(f.content);
+        if (pkg.devDependencies?.prettier || pkg.dependencies?.prettier) (out.prettierByDir ??= {})[dir] = pkg.prettier && typeof pkg.prettier === "object" ? JSON.stringify(pkg.prettier) : typeof pkg.prettier === "string" ? "unresolved" : "{}";
+        const electron = pkg.dependencies?.electron ?? pkg.devDependencies?.electron;
+        if (electron) (out.electronByDir ??= {})[dir] = electron;
+        if (pkg.engines?.node) setMin(out.nodeMajorByDir, dir, nodeMajorFromRange(pkg.engines.node));
+        if (pkg.engines?.node) setMin(nodeV, dir, nodeVersionFrom(pkg.engines.node, "range"));
+      } catch {
+      }
+    } else if (name === ".nvmrc" || name === ".node-version") {
+      setMin(out.nodeMajorByDir, dir, nodeMajorFromRange(f.content.trim().replace(/^v/, "")));
+      setMin(nodeV, dir, nodeVersionFrom(f.content, "pin"));
+    } else if (name.endsWith(".csproj")) {
+      const tfm = f.content.match(/<TargetFrameworks?>\s*([^<]+)<\/TargetFrameworks?>/);
+      for (const t of tfm?.[1].split(";").map((x) => x.trim()).filter(Boolean) ?? []) setMin(out.dotnetByDir, dir, dotnetMajor(t));
+    } else if (/^(docker-)?compose([.-][\w.-]+)?\.ya?ml$/.test(name)) {
+      if (/^\s*image:\s*["']?(?:(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)\/)?(?:library\/)?caddy["']?\s*$/m.test(f.content)) out.caddyFloatingTag ??= "latest";
+      for (const m of f.content.matchAll(/^\s*image:\s*["']?((?:[\w.-]+(?::\d+)?\/)*([\w.-]+)):([\w.-]+)/gm)) {
+        const [ref, img, tag] = [m[1], m[2], m[3]];
+        if (img === "node") setMin(nodeV, dir, nodeVersionFrom(tag, "pin"));
+        else if (img === "caddy" && /^\d+\.\d+/.test(tag)) out.caddyVersion ??= tag.match(/^\d+\.\d+/)[0];
+        else if (CADDY_IMAGE.test(ref) && caddyFloating(tag)) out.caddyFloatingTag ??= tag;
+        else if ((img === "nginx" || img === "nginx-unprivileged") && officialImage("nginx", ref)) {
+          out.nginxImage ??= tag;
+          (out.nginxImages ??= []).push({ dir, tag });
+        } else if (img === "httpd" && officialImage("httpd", ref)) {
+          out.apacheImage ??= tag;
+          (out.apacheImages ??= []).push({ dir, tag });
+        }
+      }
+    } else if (name === "pom.xml" || name === "build.gradle" || name === "build.gradle.kts") {
+      setMin(javaV, dir, javaVersionFromBuild(f.content));
+    } else if (name === "go.mod") {
+      const mod = f.content.match(/^module\s+"?([^\s"]+)"?/m);
+      if (mod) (out.goModuleByDir ??= {})[dir] = mod[1];
+      const go = f.content.match(/^go\s+1\.(\d+)/m);
+      if (go) out.goMinorByDir[dir] = Number(go[1]);
+      const jwt = f.content.match(/github\.com\/golang-jwt\/jwt(\/v\d+)?/);
+      if (jwt) out.goJwtByDir[dir] = jwt[0];
+    }
+  }
+  for (const f of files) {
+    const dir = dirOf(f.path);
+    if (f.language === "dockerfile") {
+      for (const m of f.content.matchAll(/^\s*FROM\s+(?:--platform=\S+\s+)?(?:\S+\/)?node:(\d+)/gim)) setMin(out.nodeMajorByDir, dir, Number(m[1]));
+      for (const m of f.content.matchAll(/^\s*FROM\s+(?:--platform=\S+\s+)?(?:\S+\/)?node:(\d+(?:\.\d+)?)/gim)) setMin(nodeV, dir, nodeVersionFrom(m[1], "pin"));
+      for (const m of f.content.matchAll(JDK_IMAGE)) setMin(javaV, dir, Number(m[1]));
+      for (const m of f.content.matchAll(/^\s*FROM\s+(?:--platform=\S+\s+)?((?:\S+\/)?(?:nginx|nginx-unprivileged)):(\S+)/gim)) {
+        if (!officialImage("nginx", m[1])) continue;
+        out.nginxImage = m[2];
+        (out.nginxImages ??= []).push({ dir, tag: m[2] });
+      }
+      const pkg = (name) => new RegExp(`(?:apt-get|apt|apk|dnf|yum|microdnf)\\s+(?:-\\S+\\s+)*(?:install|add)\\b[^\\n]*(?:\\\\\\n[^\\n]*)*\\b(?:${name})\\b(?!-)`).test(f.content);
+      const base = [...f.content.matchAll(/^\s*FROM\s+(?:--platform=\S+\s+)?((?:\S+\/)?[\w.-]+)(?::([\w.-]+))?/gim)].map((m) => ({ ref: m[1], tag: m[2] ?? "latest" }));
+      const distroTag = base.map((b) => /(?:^|\/)alpine$/.test(b.ref) && /^\d+\.\d+/.test(b.tag) ? `alpine${b.tag.match(/^\d+\.\d+/)[0]}` : /(?:^|\/)debian$/.test(b.ref) && /trixie|forky/.test(b.tag) ? "trixie" : null).find((t) => t && imageHasOpenssl35(t));
+      for (const [kind, srcRe, names] of [["nginx", /nginx-\d[\w.]*\.tar\.gz/, "nginx"], ["httpd", /httpd-\d[\w.]*\.tar\.(?:gz|bz2)/, "apache2|httpd"]]) {
+        const onOfficial = base.some((b) => officialImage(kind, b.ref));
+        const built = srcRe.test(f.content) || pkg(names) && !onOfficial && !distroTag;
+        if (built) (kind === "nginx" ? out.nginxBuiltDirs ??= [] : out.apacheBuiltDirs ??= []).push(dir);
+        else if (pkg(names) && !onOfficial && distroTag) (kind === "nginx" ? out.nginxImages ??= [] : out.apacheImages ??= []).push({ dir, tag: distroTag });
+      }
+      for (const m of f.content.matchAll(/^\s*FROM\s+(?:--platform=\S+\s+)?((?:\S+\/)?httpd):(\S+)/gim)) {
+        if (!officialImage("httpd", m[1])) continue;
+        out.apacheImage = m[2];
+        (out.apacheImages ??= []).push({ dir, tag: m[2] });
+      }
+      const caddy = f.content.match(/^\s*FROM\s+(?:\S+\/)?caddy:(\d+\.\d+)/im);
+      if (caddy) out.caddyVersion = caddy[1];
+      for (const m of f.content.matchAll(/^\s*FROM\s+(?:--platform=\S+\s+)?([^\s:@]+)(?::([\w.-]+))?(?:@sha256:\w+)?(?:\s+AS\s+\S+)?\s*$/gim)) {
+        if (CADDY_IMAGE.test(m[1]) && caddyFloating(m[2] ?? "latest")) out.caddyFloatingTag ??= m[2] ?? "latest";
+      }
+    } else if (f.language === "lockfile") {
+      out.dependencies.push(...parseLockfile(f));
+    } else if (f.language === "js") {
+      const code2 = stripComments(f.content, "js");
+      for (const m of code2.matchAll(/\balgorithm\s*:\s*['"]((?:HS|RS|ES|PS)\d{3}|EdDSA)['"]/g)) out.jwtAlgs.js.push(m[1]);
+    } else if (f.language === "python") {
+      const code2 = stripComments(f.content, "python");
+      for (const m of code2.matchAll(/\bjwt\.encode\s*\([^)]*algorithm\s*=\s*['"]((?:HS|RS|ES|PS)\d{3}|EdDSA)['"]/g)) out.jwtAlgs.python.push(m[1]);
+    } else if (f.language === "go") {
+      if (!/_test\.go$/.test(f.path) && !/(^|\/)(vendor|testdata)\//.test(f.path)) (out.goSources ??= []).push({ path: f.path, content: f.content });
+      const code2 = stripComments(f.content, "go");
+      for (const m of code2.matchAll(/jwt\.SigningMethod((?:HS|RS|ES|PS)\d{3}|EdDSA)\b/g)) out.jwtAlgs.go.push(m[1]);
+    }
+  }
+  for (const k of ["js", "python", "go"]) out.jwtAlgs[k] = [...new Set(out.jwtAlgs[k])];
+  return out;
+}
+function singleJwtAlg(facts, lang) {
+  const algs = facts.jwtAlgs[lang];
+  return algs.length === 1 ? algs[0] : null;
+}
+var nodeVersionCode, dirOf, setMin, CADDY_IMAGE, caddyFloating, JDK_IMAGE, OFFICIAL_IMAGE, officialImage;
+var init_facts = __esm({
+  "src/engine/facts.ts"() {
+    "use strict";
+    init_deps();
+    init_source();
+    init_pq();
+    nodeVersionCode = (major, minor) => major * 1e3 + Math.min(minor, 999);
+    dirOf = (p) => {
+      const d = dirname(p);
+      return d === "." ? "" : d;
+    };
+    setMin = (map, dir, v) => {
+      if (v == null || Number.isNaN(v)) return;
+      map[dir] = dir in map ? Math.min(map[dir], v) : v;
+    };
+    CADDY_IMAGE = /^(?:(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)\/)?(?:library\/)?caddy$/i;
+    caddyFloating = (tag) => /^(?:latest|alpine|builder|builder-alpine|2|2-alpine|2-builder|2-builder-alpine)$/i.test(tag);
+    JDK_IMAGE = /^\s*FROM\s+(?:--platform=\S+\s+)?(?:\S+\/)?(?:eclipse-temurin|openjdk|amazoncorretto|ibm-semeru-runtimes|sapmachine|zulu-openjdk|liberica-openjdk[\w-]*|java)(?::|(?=\d))(?:open-)?(\d+)/gim;
+    OFFICIAL_IMAGE = {
+      nginx: /^(?:(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)\/)?(?:(?:library\/)?nginx|(?:nginxinc|nginx)\/nginx-unprivileged)$|^public\.ecr\.aws\/nginx\/nginx(?:-unprivileged)?$/i,
+      httpd: /^(?:(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)\/)?(?:library\/)?httpd$/i
+    };
+    officialImage = (kind, ref) => OFFICIAL_IMAGE[kind].test(ref);
+  }
+});
+
+// src/engine/production.ts
+import { posix as posix3 } from "node:path";
+function nonProductionPath(path) {
+  if (isTestPath(path)) return "test code";
+  for (const [re, why] of NON_PROD_FILE) if (re.test(path)) return why;
+  for (const [re, why] of NON_PROD_DIR) if (re.test(path)) return why;
+  return null;
+}
+function nonProductionContent(file) {
+  if (file.language === "go") {
+    const head = file.content.slice(0, 2e3);
+    if (/^\/\/go:build\s+ignore\b/m.test(head)) return "excluded from builds (go:build ignore)";
+    const tag = head.match(/^\/\/go:build\s+(.+)$/m)?.[1];
+    if (tag && /^\(?\s*(debug|e2e|integration|tools|example|examples)\s*\)?$/.test(tag.trim())) return `built only with the ${tag.trim()} tag`;
+  }
+  return null;
+}
+function debugOnlySpans(file) {
+  if (file.language !== "csharp") return [];
+  const spans = [];
+  const re = /^[ \t]*#(if|elif|else|endif)\b(.*)$/gm;
+  const stack = [];
+  for (const m of file.content.matchAll(re)) {
+    const kind = m[1];
+    const end = m.index + m[0].length;
+    if (kind === "if") stack.push({ debug: /^\s*DEBUG\b(\s*(&&[^|]*)?)$/.test(m[2]), start: end });
+    else if (kind === "elif" || kind === "else") {
+      const top = stack[stack.length - 1];
+      if (top?.debug) spans.push([top.start, m.index]);
+      if (top) top.debug = false;
+    } else {
+      const top = stack.pop();
+      if (top?.debug) spans.push([top.start, m.index]);
+    }
+  }
+  return spans;
+}
+function suppressionReason(line) {
+  const m = DIRECTIVE.exec(line);
+  if (!m) return null;
+  const after = line.slice(m.index + m[0].length).replace(/\*\/\s*$/, "").replace(/^[\s:;,.)\]-]*(?:--|\/\/|#|-)?\s*/, "").trim();
+  const words = after.split(/\s+/).filter((w) => /[a-z]{2,}/i.test(w));
+  return words.length >= 2 ? after.slice(0, 160) : null;
+}
+function suppressionAt(content, line) {
+  const lines7 = content.split("\n");
+  const here = suppressionReason(lines7[line - 1] ?? "");
+  if (here) return here;
+  const above = lines7[line - 2] ?? "";
+  if (/^\s*(\/\/|#|\/\*|--)/.test(above)) return suppressionReason(above);
+  return null;
+}
+function jsImports(f, paths) {
+  const out = [];
+  const dir = posix3.dirname(f.path);
+  for (const m of f.content.matchAll(/(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|^\s*import\s+)['"](\.{1,2}\/[^'"]+)['"]/gm)) {
+    const raw = posix3.normalize(posix3.join(dir, m[1]));
+    const base = raw.replace(/\.(js|mjs|cjs|jsx)$/, "");
+    const hit = [raw, ...JS_EXT.map((e) => base + e)].find((p) => paths.has(p));
+    if (hit) out.push(hit);
+  }
+  return out;
+}
+function pyImports(f, paths, roots) {
+  const out = [];
+  const dir = posix3.dirname(f.path);
+  const resolve3 = (mod, from) => {
+    for (const root of from ? [from] : roots) {
+      const base = posix3.join(root, mod.replace(/\./g, "/"));
+      for (const p of [`${base}.py`, `${base}/__init__.py`]) if (paths.has(p)) return p;
+    }
+    return null;
+  };
+  for (const m of f.content.matchAll(/^\s*from\s+(\.*)([\w.]*)\s+import\s+([\w, ()*]+)|^\s*import\s+([\w.]+)/gm)) {
+    if (m[4]) {
+      const p = resolve3(m[4], "");
+      if (p) out.push(p);
+      continue;
+    }
+    const dots = m[1].length;
+    let from = "";
+    if (dots) {
+      from = dir;
+      for (let i = 1; i < dots; i++) from = posix3.dirname(from);
+    }
+    const mod = m[2];
+    const pkg = mod ? resolve3(mod, from) : null;
+    if (pkg) out.push(pkg);
+    for (const name of m[3].replace(/[()]/g, "").split(",").map((s) => s.trim().split(/\s+/)[0]).filter(Boolean)) {
+      const p = resolve3(mod ? `${mod}.${name}` : name, from);
+      if (p) out.push(p);
+    }
+  }
+  return out;
+}
+function publicApi(path, opts) {
+  if (path.endsWith(".go")) return !/(^|\/)internal\//.test(path);
+  if (/(^|\/)(index|main|server|app|cli|__init__|__main__)\.\w+$/.test(path)) return true;
+  if (path.endsWith(".py")) return opts.pythonLibrary;
+  if (/\.[cm]?[jt]sx?$/.test(path)) {
+    const owners = [...opts.publishedJsDirs.map((d) => ({ d, pub: true })), ...(opts.unpublishedJsDirs ?? []).map((d) => ({ d, pub: false }))].filter((o) => o.d === "" || path.startsWith(`${o.d}/`)).sort((a, b) => b.d.length - a.d.length);
+    return owners[0]?.pub ?? false;
+  }
+  return true;
+}
+function testOnlyFiles(all2, nonProd, goModules, isPublic = () => false) {
+  const paths = new Set(all2.map((f) => f.path));
+  const importers = /* @__PURE__ */ new Map();
+  const add2 = (to, from) => {
+    if (to === from) return;
+    (importers.get(to) ?? importers.set(to, /* @__PURE__ */ new Set()).get(to)).add(from);
+  };
+  const roots = ["", ...new Set(all2.filter((f) => /^src\//.test(f.path)).map(() => "src"))];
+  const goDirs = /* @__PURE__ */ new Map();
+  for (const f of all2) if (f.language === "go") goDirs.set(posix3.dirname(f.path), [...goDirs.get(posix3.dirname(f.path)) ?? [], f.path]);
+  const goImportPath = /* @__PURE__ */ new Map();
+  for (const [modDir, mod] of Object.entries(goModules)) {
+    for (const d of goDirs.keys()) {
+      const rel = modDir === "" ? d : d === modDir ? "." : d.startsWith(`${modDir}/`) ? d.slice(modDir.length + 1) : null;
+      if (rel == null) continue;
+      goImportPath.set(rel === "." || rel === "" ? mod : `${mod}/${rel}`, d);
+    }
+  }
+  for (const f of all2) {
+    if (f.language === "js") for (const p of jsImports(f, paths)) add2(p, f.path);
+    else if (f.language === "python") for (const p of pyImports(f, paths, roots)) add2(p, f.path);
+    else if (f.language === "go") {
+      for (const m of f.content.matchAll(/^\s*(?:import\s+)?(?:[\w.]+\s+)?"([^"]+)"\s*$/gm)) {
+        const d = goImportPath.get(m[1]);
+        if (d && d !== posix3.dirname(f.path)) for (const p of goDirs.get(d) ?? []) add2(p, f.path);
+      }
+    }
+  }
+  const prodText = all2.filter((f) => !nonProd.has(f.path) && (f.language === "js" || f.language === "python")).map((f) => f.content).join("\n");
+  const named = /* @__PURE__ */ new Map();
+  const namedInProduction = (f) => {
+    if (!named.has(f.path)) named.set(f.path, namedInProductionUncached(f));
+    return named.get(f.path);
+  };
+  const namedInProductionUncached = (f) => {
+    const stem = f.path.replace(/\.[^./]+$/, "").replace(/\/(index|__init__)$/, "");
+    const parts = stem.split("/");
+    if (f.language === "js") {
+      const tail = parts.slice(-2).join("/");
+      return quotedSpecifierMentions(prodText, tail);
+    }
+    if (f.language === "python") {
+      const dotted = parts.slice(-2).join(".");
+      return prodText.includes(dotted);
+    }
+    return false;
+  };
+  const out = /* @__PURE__ */ new Map();
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const f of all2) {
+      if (nonProd.has(f.path) || out.has(f.path)) continue;
+      if (f.language === "go" && /^package\s+main\b/m.test(f.content)) continue;
+      if (isPublic(f.path)) continue;
+      const from = importers.get(f.path);
+      if (!from || !from.size) continue;
+      if ([...from].every((p) => nonProd.has(p) || out.has(p)) && !namedInProduction(f)) {
+        out.set(f.path, "imported only by tests");
+        changed = true;
+      }
+    }
+  }
+  return out;
+}
+function quotedSpecifierMentions(text, tail) {
+  if (!tail) return false;
+  const after = /^(?:\.[cm]?[jt]sx?)?['"`]/;
+  for (let i = text.indexOf(tail); i >= 0; i = text.indexOf(tail, i + 1)) {
+    if (i > 0 && WORD.test(text[i - 1]) === WORD.test(tail[0])) continue;
+    if (!after.test(text.slice(i + tail.length, i + tail.length + 6))) continue;
+    let j = i - 1;
+    while (j >= 0 && !QUOTE.has(text[j]) && text[j] !== "\n") j--;
+    if (j >= 0 && QUOTE.has(text[j])) return true;
+  }
+  return false;
+}
+function splitNonProduction(findings, files, fileReason) {
+  const byPath = new Map(files.map((f) => [f.path, f]));
+  const spans = /* @__PURE__ */ new Map();
+  const production = [];
+  const nonProduction = [];
+  for (const f of findings) {
+    const whole = fileReason.get(f.file);
+    if (whole) {
+      nonProduction.push({ ...f, nonProduction: whole });
+      continue;
+    }
+    const src2 = byPath.get(f.file);
+    if (src2 && f.language !== "lockfile") {
+      if (!spans.has(f.file)) spans.set(f.file, debugOnlySpans(src2));
+      const lineStart2 = src2.content.split("\n").slice(0, f.line - 1).join("\n").length;
+      if (spans.get(f.file).some(([a, b]) => lineStart2 >= a && lineStart2 < b)) {
+        nonProduction.push({ ...f, nonProduction: "debug-only (#if DEBUG)" });
+        continue;
+      }
+      const why = suppressionAt(src2.content, f.line);
+      if (why) {
+        nonProduction.push({ ...f, nonProduction: `suppressed with a reason: ${why}` });
+        continue;
+      }
+    }
+    production.push(f);
+  }
+  return { production, nonProduction };
+}
+var NON_PROD_DIR, NON_PROD_FILE, DIRECTIVE, JS_EXT, QUOTE, WORD;
+var init_production = __esm({
+  "src/engine/production.ts"() {
+    "use strict";
+    init_files();
+    NON_PROD_DIR = [
+      [/(^|\/)(testdata|test-data|fixtures?|__fixtures__|__mocks__|mocks?|stubs|fakes)\//i, "test data or mocks"],
+      [/(^|\/)(examples?|samples?|_examples|demos?|sandbox(es)?|playground|tutorials?)\//i, "example, sample or sandbox code"],
+      [/(^|\/)[\w.-]*[.-](sandbox|samples?|examples?|demo)\//i, "example, sample or sandbox code"],
+      [/(^|\/)(sandbox|samples?|examples?|demo)[.-][\w.-]*\//i, "example, sample or sandbox code"],
+      [/(^|\/)(integration|e2e|acceptance|functional)[-_]?(tests?|suites?)?\//i, "integration test suites"],
+      [/(^|\/)internal\/suites\//, "integration test suites"],
+      [/(^|\/)test[-_]?suites?\//i, "integration test suites"],
+      [/(^|\/)(benchmarks?|bench)\//i, "benchmarks"],
+      [/(^|\/)(cmd|commands?|tools?)\/(?:[^/]+\/)*[\w-]*(debug|diag|diagnostics?)[\w-]*(\/|\.\w+$)/i, "debug-only tool"],
+      [/(^|\/)(hack|devtools?|dev-tools)\//i, "development tooling"]
+    ];
+    NON_PROD_FILE = [
+      [/(^|\/)(mock_[^/]+|[^/]+_mocks?|[^/]+\.mocks?|[^/]+[-_.]fake)\.\w+$/i, "test mocks"],
+      [/(^|\/)[^/]+\.(stories|story|fixture|fixtures|example|sample)\.[cm]?[jt]sx?$/i, "example or story file"],
+      [/(^|\/)[^/]+_(examples?|benchmark)_?\w*\.go$/i, "example or benchmark file"]
+    ];
+    DIRECTIVE = /(?:\/\/|#|\/\*|--|<!--)\s*(?:nolint(?::[\w,-]+)?|#?\s*nosec(?:\s+[A-Z]\d+(?:\s*,\s*[A-Z]\d+)*)?|eslint-disable(?:-next-line|-line)?(?:\s+[@\w/,\s-]+?)?(?=\s+--|\s*$|\s*\*\/)|noqa(?::\s*[A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*)?|NOSONAR|nosemgrep(?::\s*[\w.,-]+)?|lgtm(?:\s*\[[^\]]*\])?|codeql\[[^\]]*\]|pragma:\s*allowlist\s+secret|#?pragma\s+warning\s+disable\s+[\w,\s]+?(?=\s*\/\/))/i;
+    JS_EXT = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", "/index.ts", "/index.tsx", "/index.js", "/index.mjs"];
+    QUOTE = /* @__PURE__ */ new Set(["'", '"', "`"]);
+    WORD = /\w/;
+  }
+});
+
+// src/engine/files.ts
+import { lstat, readdir, readFile } from "node:fs/promises";
+import { basename, join, relative, sep } from "node:path";
+function isTestPath(path) {
+  return /(^|\/)(tests?|__tests__|spec|e2e|cypress|testing|testutils?|testhelpers?)\//i.test(path) || // Go test-helper packages are named <pkg>test (httptest, arvadostest).
+  /(^|\/)[a-z0-9]+(?<!con|la|at|pro|grea|lea|small|large|bigg)test\/[^/]+\.go$/.test(path) || /\.cy\.[cm]?[jt]sx?$/.test(path) || /(^|\/)[\w-]*[-_](tests?|testing)\//i.test(path) || /(^|\/)[\w.-]+\.Tests?\//.test(path) || /(_test\.go|\.(test|spec)\.[cm]?[jt]sx?|(^|\/)test_[^/]*\.py|_test\.py|conftest\.py|Tests?\.(java|cs))$/i.test(path);
+}
+function isVendoredAsset(path) {
+  return /(^|\/)(wwwroot|static|public|assets|resources|www)\/(?:[^/]+\/)*(lib|libs|lib_npm|vendor|vendors|bower_components)\//i.test(path);
+}
+function isMinified(content) {
+  if (content.length < 5e3) return false;
+  const lines7 = content.split("\n");
+  const longest = lines7.reduce((n, l) => Math.max(n, l.length), 0);
+  return longest > 3e3 || content.length / lines7.length > 400;
+}
+function classifyPath(path) {
+  const name = basename(path);
+  if (LOCKFILES.has(name) || /^requirements[\w.-]*\.txt$/i.test(name)) return "lockfile";
+  if (FACT_FILES.has(name) || COMPOSE.test(name) || /\.csproj$/.test(name)) return "fact";
+  if (/\.d\.ts$|\.min\.js$/.test(name)) return null;
+  if (/\.(m?js|cjs|jsx|ts|tsx|mts|cts)$/.test(name)) return "js";
+  if (/\.py$/.test(name)) return "python";
+  if (/\.go$/.test(name)) return "go";
+  if (/\.java$/.test(name)) return "java";
+  if (/\.cs$/.test(name)) return "csharp";
+  if (/^Caddyfile([._-].*)?$|\.caddyfile$/i.test(name)) return "caddy";
+  if (/\.json$/i.test(name) && (/caddy/i.test(name) || /(^|\/)caddy[\w.-]*\//i.test(path))) return "caddy";
+  if (/^(Dockerfile|Containerfile)([.-].*)?$|\.dockerfile$/i.test(name)) return "dockerfile";
+  if (/^openssl.*\.cnf$|\.cnf$/i.test(name)) return "openssl";
+  if (/^(httpd|apache2)\.conf$/.test(name)) return "apache";
+  if (/^nginx\.conf$/.test(name)) return "nginx";
+  if (/^postgresql(\.auto)?\.conf$/.test(name)) return null;
+  if (/\.conf(\.inc)?(\.(template|tmpl|j2|jinja2?|jnj))?$/.test(name) || /(^|\/)(sites-available|sites-enabled|conf\.d|nginx)\//.test(path)) return "conf";
+  return null;
+}
+function classifyConf(content) {
+  if (/^\s*ssl_\w+\s*=/m.test(content) && !/^\s*server\s*\{/m.test(content)) return null;
+  if (/<VirtualHost|^\s*SSLEngine\b|^\s*SSLProtocol\b/m.test(content)) return "apache";
+  if (/^\s*ssl_\w+\s|^\s*server\s*\{|^\s*http\s*\{|^\s*listen\s+\d+/m.test(content)) return "nginx";
+  return null;
+}
+function scanBudget(rel) {
+  const parts = rel.split("/");
+  for (const p of parts.slice(0, -1)) if (SKIP_DIRS.has(p) || p.startsWith(".") && p !== ".github") return null;
+  const kind = classifyPath(rel);
+  if (!kind) return null;
+  if ((kind === "lockfile" || kind === "fact") && DATA_DIRS.test(rel)) return null;
+  if (kind === "js" && isVendoredAsset(rel)) return null;
+  return kind === "lockfile" ? LIMITS.maxLockfileBytes : LIMITS.maxFileBytes;
+}
+async function walkRepo(root) {
+  const files = [];
+  const facts = [];
+  let skipped = 0;
+  let total = 0;
+  let seen = 0;
+  let npTotal = 0;
+  let npSeen = 0;
+  async function visit(dir) {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const e of entries) {
+      if (seen >= LIMITS.maxFiles) return;
+      const abs = join(dir, e.name);
+      const st = await lstat(abs).catch(() => null);
+      if (!st || st.isSymbolicLink()) {
+        skipped++;
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (SKIP_DIRS.has(e.name) || e.name.startsWith(".") && e.name !== ".github") continue;
+        await visit(abs);
+        continue;
+      }
+      if (!st.isFile()) continue;
+      const rel = relative(root, abs).split(sep).join("/");
+      const kind = classifyPath(rel);
+      if (!kind) continue;
+      if ((kind === "lockfile" || kind === "fact") && DATA_DIRS.test(rel)) continue;
+      const np = kind !== "lockfile" && kind !== "fact" ? nonProductionPath(rel) : null;
+      const cap = kind === "lockfile" ? LIMITS.maxLockfileBytes : LIMITS.maxFileBytes;
+      if (np) {
+        if (npSeen >= LIMITS.maxNonProductionFiles || st.size > cap || npTotal + st.size > LIMITS.maxNonProductionBytes) {
+          skipped++;
+          continue;
+        }
+        npSeen++;
+      } else {
+        seen++;
+        if (st.size > cap || total + st.size > LIMITS.maxTotalBytes) {
+          skipped++;
+          continue;
+        }
+      }
+      const buf = await readFile(abs);
+      if (buf.subarray(0, 8192).includes(0)) {
+        skipped++;
+        continue;
+      }
+      if (np) npTotal += st.size;
+      else total += st.size;
+      const content = buf.toString("utf8");
+      if (kind === "fact") {
+        facts.push({ path: rel, content, language: "lockfile" });
+        continue;
+      }
+      if (basename(rel) === "go.mod") facts.push({ path: rel, content, language: "lockfile" });
+      const language = kind === "conf" ? classifyConf(content) : kind;
+      if (!language) continue;
+      if (language === "js" && (isVendoredAsset(rel) || isMinified(content))) {
+        skipped++;
+        continue;
+      }
+      files.push(np ? { path: rel, content, language, nonProduction: np } : { path: rel, content, language });
+    }
+  }
+  await visit(root);
+  return { files, facts, scanned: files.filter((f) => !f.nonProduction).length, skipped };
+}
+var LIMITS, SKIP_DIRS, DATA_DIRS, LOCKFILES, FACT_FILES, COMPOSE;
+var init_files = __esm({
+  "src/engine/files.ts"() {
+    "use strict";
+    init_production();
+    LIMITS = { maxFiles: 2e4, maxFileBytes: 512 * 1024, maxTotalBytes: 100 * 1024 * 1024, maxLockfileBytes: 8 * 1024 * 1024, maxNonProductionFiles: 5e3, maxNonProductionBytes: 20 * 1024 * 1024 };
+    SKIP_DIRS = /* @__PURE__ */ new Set([
+      "node_modules",
+      ".git",
+      "vendor",
+      "dist",
+      "build",
+      ".next",
+      "out",
+      "coverage",
+      "__pycache__",
+      ".venv",
+      "venv",
+      "env",
+      "site-packages",
+      "third_party",
+      "third-party",
+      "obj",
+      ".terraform",
+      "bower_components",
+      ".yarn",
+      ".pnpm-store",
+      "target"
+    ]);
+    DATA_DIRS = /(^|\/)(testdata|fixtures|__fixtures__)\//;
+    LOCKFILES = /* @__PURE__ */ new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Pipfile.lock", "go.mod"]);
+    FACT_FILES = /* @__PURE__ */ new Set(["package.json", ".nvmrc", ".node-version", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pyproject.toml", "setup.py", "setup.cfg"]);
+    COMPOSE = /^(docker-)?compose([.-][\w.-]+)?\.ya?ml$/;
+  }
+});
+
+// src/engine/rules/config.ts
+function tlsFinding(ruleId, offset, match, versions, fixId) {
+  return { ruleId, category: "tls", tier: "broken", severity: "high", title: `Legacy TLS enabled (${versions.join(", ")})`, detail: TLS_DETAIL, offset, match, fix: codemod(fixId), asset: ASSET.tls(versions[0]) };
+}
+function cipherFinding(ruleId, offset, match, list, fixId) {
+  return weakSuiteFinding({ ruleId, offset, match, weak: weakCipherList(list), cbcOnly: cbcOnlyList(list), fix: codemod(fixId) });
+}
+function pqFinding(ruleId, offset, match, fixId, rt, how, group = PQ_GROUP) {
+  return {
+    ruleId,
+    category: "pq-key-exchange",
+    tier: "quantum",
+    severity: "medium",
+    title: `TLS key exchange excludes ${group}`,
+    detail: group === PQ_GROUP ? PQ_DETAIL : `${pqDetail(group)} The list holds only NIST curves, so the NIST hybrid (P-256 + ML-KEM-768) is the one to add.`,
+    offset,
+    match,
+    fix: rt.ok && fixId ? codemod(fixId) : issue(rt.ok ? `Add ${group} by hand: ${how}` : pqRuntimeReason(rt, how, group)),
+    asset: ASSET.tlsGroups,
+    ...group === PQ_GROUP ? {} : { data: { pqGroup: group } }
+  };
+}
+function nginxRules({ file, code: code2, facts }) {
+  const out = [];
+  for (const m of all(/^[ \t]*ssl_protocols\s+([^;]+);/m, code2)) {
+    const legacy = m[1].trim().split(/\s+/).filter((v) => LEGACY.test(v));
+    if (legacy.length) out.push(tlsFinding("nginx.tls-protocols", m.index, m[0].trim(), legacy, "nginx.tls-protocols"));
+  }
+  for (const m of all(/^[ \t]*ssl_ciphers\s+['"]?([^;'"]+)['"]?\s*;/m, code2)) {
+    const f = cipherFinding("nginx.tls-ciphers", m.index, m[0].trim(), m[1], "nginx.tls-ciphers");
+    if (f) out.push(f);
+  }
+  for (const m of all(/^[ \t]*ssl_ecdh_curve\s+([^;]+);/m, code2)) {
+    const v = m[1].trim();
+    if (v === "auto" || /mlkem/i.test(v) || templated(v)) continue;
+    const group = opensslPqGroupFor(v);
+    out.push(pqFinding("nginx.tls-no-hybrid-pq", m.index, m[0].trim(), "nginx.tls-hybrid-pq", pqRuntime("nginx", facts, file.path), `ssl_ecdh_curve ${group}:${v};`, group));
+  }
+  for (const m of all(/^[ \t]*ssl_certificate\s+[^;]+;/m, code2)) out.push(certInventory("nginx.certificate", m.index, m[0].trim()));
+  return out;
+}
+function apacheRules({ file, code: code2, facts }) {
+  const out = [];
+  for (const m of all(/^[ \t]*SSLProtocol\s+(.+)$/m, code2)) {
+    const tokens = m[1].trim().split(/\s+/);
+    const all_ = tokens.some((t) => /^\+?all$/i.test(t));
+    const enabled = tokens.filter((t) => !t.startsWith("-")).map((t) => t.replace(/^\+/, ""));
+    const disabled = new Set(tokens.filter((t) => t.startsWith("-")).map((t) => t.slice(1).toLowerCase()));
+    const legacy = all_ ? ["TLSv1", "TLSv1.1"].filter((v) => !disabled.has(v.toLowerCase())) : enabled.filter((v) => LEGACY.test(v));
+    if (legacy.length) out.push(tlsFinding("apache.tls-protocols", m.index, m[0].trim(), legacy, "apache.tls-protocols"));
+  }
+  for (const m of all(/^[ \t]*SSLCipherSuite\s+(?:(?:SSL|TLSv1\.3)\s+)?['"]?([^'"\n]+)['"]?/m, code2)) {
+    const f = cipherFinding("apache.tls-ciphers", m.index, m[0].trim(), m[1], "apache.tls-ciphers");
+    if (f) out.push(f);
+  }
+  for (const m of all(/^[ \t]*SSLOpenSSLConfCmd\s+(?:Curves|Groups)\s+(\S+)/m, code2)) {
+    if (/mlkem/i.test(m[1]) || templated(m[1])) continue;
+    out.push(pqFinding("apache.tls-no-hybrid-pq", m.index, m[0].trim(), "apache.tls-hybrid-pq", pqRuntime("apache", facts, file.path), `put X25519MLKEM768 first: ${m[0].trim().replace(m[1], `X25519MLKEM768:${m[1]}`)}`));
+  }
+  for (const m of all(/^[ \t]*SSLCertificateFile\s+\S+/m, code2)) out.push(certInventory("apache.certificate", m.index, m[0].trim()));
+  return out;
+}
+function caddyDecline(names) {
+  const bad = names.filter((n) => !CADDY_CURVES.includes(n));
+  if (bad.length) return `Caddy does not accept ${bad.join(", ")} (it knows ${CADDY_CURVES.join(", ")}, lower case), so this config does not load as written. Fix those names first, then put x25519mlkem768 first in the list.`;
+  if (names.every((n) => /^secp(256|384|521)r1$/.test(n))) return "This list keeps to NIST curves, and Caddy has no NIST hybrid group (it offers x25519mlkem768 only). Adding it would bring in X25519, a non-NIST curve. If the NIST-only list is not a requirement, put x25519mlkem768 first and keep the rest.";
+  return null;
+}
+function caddyRules({ file, code: code2, facts }) {
+  if (isCaddyJson(file.path, file.content)) return caddyJsonRules(file.content, facts);
+  const out = [];
+  for (const m of all(/^[ \t]*protocols\s+(\S+)(?:\s+(\S+))?/m, code2)) {
+    if (LEGACY.test(m[1])) out.push(tlsFinding("caddy.tls-protocols", m.index, m[0].trim(), [m[1]], "caddy.tls-protocols"));
+  }
+  for (const m of all(/^[ \t]*ciphers\s+(.+)$/m, code2)) {
+    const suites = m[1].trim().split(/\s+/);
+    const f = weakSuiteFinding({ ruleId: "caddy.tls-ciphers", offset: m.index, match: m[0].trim(), weak: suites.filter((c) => /_RC4_|_3DES_/.test(c)), cbcOnly: cbcOnlyList(suites.join(" ")), fix: codemod("caddy.tls-ciphers") });
+    if (f) out.push(f);
+  }
+  for (const m of all(/^[ \t]*curves\s+(.+)$/m, code2)) {
+    if (/x25519mlkem768/i.test(m[1]) || templated(m[1])) continue;
+    const f = pqFinding("caddy.tls-no-hybrid-pq", m.index, m[0].trim(), "caddy.tls-hybrid-pq", pqRuntime("caddy", facts, ""), `curves x25519mlkem768 ${m[1].trim()}`);
+    const why = caddyDecline(m[1].trim().split(/\s+/));
+    out.push(why ? { ...f, fix: issue(f.fix.kind === "issue" ? `${why} ${f.fix.reason}` : why) } : f);
+  }
+  return out;
+}
+function caddyJsonRules(content, facts) {
+  if (!/"tls_connection_policies"\s*:/.test(content)) return [];
+  const out = [];
+  for (const m of all(/"curves"\s*:\s*\[([^\]]*)\]/, content)) {
+    const names = [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
+    if (!names.length || names.some((n) => /mlkem/i.test(n) || templated(n))) continue;
+    const f = pqFinding("caddy.json-tls-no-hybrid-pq", m.index, m[0].replace(/\s+/g, " ").slice(0, 80), "caddy.json-tls-hybrid-pq", pqRuntime("caddy", facts, ""), `put "x25519mlkem768" first in the curves array ("curves": ["x25519mlkem768", ${names.map((n) => `"${n}"`).join(", ")}]).`);
+    const why = caddyDecline(names);
+    out.push(why ? { ...f, fix: issue(f.fix.kind === "issue" ? `${why} ${f.fix.reason}` : why) } : f);
+  }
+  return out;
+}
+function opensslRules({ code: code2 }) {
+  const out = [];
+  for (const m of all(/^[ \t]*MinProtocol\s*=\s*(SSLv3|TLSv1|TLSv1\.1)\s*$/m, code2)) out.push(tlsFinding("openssl.min-protocol", m.index, m[0].trim(), [m[1]], "openssl.min-protocol"));
+  for (const m of all(/^[ \t]*CipherString\s*=\s*.*@SECLEVEL=[01]\b.*$/m, code2)) {
+    out.push({ ruleId: "openssl.seclevel", category: "tls", tier: "broken", severity: "high", title: "OpenSSL security level lowered", detail: "SECLEVEL 0 or 1 re-enables SHA-1 signatures, small keys and legacy ciphers process-wide.", offset: m.index, match: m[0].trim(), fix: issue("Usually set to reach an old peer; confirm which peer before raising it."), asset: ASSET.tlsCiphers });
+  }
+  for (const m of all(/^[ \t]*(?:Groups|Curves)\s*=\s*(.+)$/m, code2)) {
+    if (/mlkem/i.test(m[1]) || templated(m[1])) continue;
+    out.push(pqFinding("openssl.groups", m.index, m[0].trim(), null, { ok: false, declared: null, need: "OpenSSL 3.5 or later on every host that reads this file" }, `put X25519MLKEM768 first in ${m[0].trim()}.`));
+  }
+  return out;
+}
+function dockerfileRules({ code: code2 }) {
+  const out = [];
+  const lineAt = (off) => code2.slice(0, off).split("\n").length;
+  const fromLines = [...code2.matchAll(/^[ \t]*FROM\s/gim)].map((x) => lineAt(x.index));
+  const finalStage = (off) => lineAt(off + code2.slice(off).search(/FROM/i)) === fromLines[fromLines.length - 1];
+  for (const m of all(/^[ \t]*FROM\s+(?:--platform=\S+\s+)?(?:\S+\/)?node:(\d+(?:\.\d+)?)/im, code2)) {
+    if (!finalStage(m.index)) continue;
+    const v = nodeVersionFrom(m[1], "pin");
+    if (v == null || nodeSupportsPq(v)) continue;
+    out.push({ ruleId: "docker.node-no-pq", category: "pq-key-exchange", tier: "quantum", severity: "low", title: `Node ${m[1]} image cannot negotiate X25519MLKEM768`, detail: "Node.js 24.5+ and 22.20+ bundle OpenSSL 3.5, which offers hybrid post-quantum key exchange (X25519MLKEM768) by default.", offset: m.index, match: m[0].trim(), fix: issue("Runtime upgrade: move the image to node:24 (24.5+) or node:22 (22.20+) and test the app on it."), asset: ASSET.tlsGroups });
+  }
+  for (const m of all(/^[ \t]*FROM\s+(?:--platform=\S+\s+)?(?:\S+\/)?golang:1\.(\d+)/im, code2)) {
+    const minor = Number(m[1]);
+    if (minor >= 24) continue;
+    out.push({ ruleId: "docker.go-no-pq", category: "pq-key-exchange", tier: "quantum", severity: "low", title: `Go 1.${minor} image lacks X25519MLKEM768`, detail: "Go 1.24 and later enable hybrid post-quantum key exchange by default.", offset: m.index, match: m[0].trim(), fix: issue("Toolchain upgrade to Go 1.24 or later."), asset: ASSET.tlsGroups });
+  }
+  for (const m of all(/NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0/, code2)) {
+    out.push({ ruleId: "docker.tls-no-verify", category: "tls", tier: "broken", severity: "high", title: "TLS verification disabled for the whole container", detail: "NODE_TLS_REJECT_UNAUTHORIZED=0 disables certificate checks for every outbound connection.", offset: m.index, match: m[0], fix: issue("Supply the internal CA with NODE_EXTRA_CA_CERTS instead."), asset: ASSET.certKey });
+  }
+  for (const m of all(/--tls-min-v1\.[01]\b/, code2)) {
+    out.push({ ...tlsFinding("docker.node-tls-min", m.index, m[0], [m[0].slice(-3)], "config.tls-min-flag") });
+  }
+  for (const m of all(/\bopenssl\s+(?:genrsa\b[^\n&|;]*?\s(\d{3,4})\b|req\b[^\n&|;]*?-newkey\s+rsa:(\d{3,4})\b)/, code2)) {
+    const bits = Number(m[1] ?? m[2]);
+    if (bits >= 2048) continue;
+    out.push({ ruleId: "docker.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: "RSA keys under 2048 bits are below every current standard. Use 3072.", offset: m.index, match: m[0], fix: codemod("config.rsa-bits"), asset: ASSET.rsa(bits), data: { bits } });
+  }
+  return out;
+}
+function certInventory(ruleId, offset, match) {
+  return { ruleId, category: "pq-inventory", tier: "quantum", severity: "info", title: "TLS certificate (RSA or ECDSA key)", detail: "Server certificates use RSA or ECDSA, which a large quantum computer breaks. Inventory item: post-quantum certificates are not yet issued by public CAs.", offset, match, fix: none, asset: ASSET.certKey };
+}
+var LEGACY, TLS_DETAIL, pqDetail, PQ_DETAIL, templated, CADDY_CURVES, isCaddyJson;
+var init_config = __esm({
+  "src/engine/rules/config.ts"() {
+    "use strict";
+    init_assets();
+    init_facts();
+    init_pq();
+    init_util();
+    LEGACY = /^(SSLv2|SSLv3|TLSv1|TLSv1\.1|tls1\.0|tls1\.1)$/i;
+    TLS_DETAIL = "TLS 1.0 and 1.1 are deprecated (RFC 8996) and disallowed by NIST SP 800-52r2 and PCI DSS. Every browser from the last decade speaks TLS 1.2.";
+    pqDetail = (group) => `The key exchange groups are pinned to classical curves, which rules out the hybrid post-quantum group ${group}. Traffic recorded today can be decrypted once a large quantum computer exists.`;
+    PQ_DETAIL = pqDetail(PQ_GROUP);
+    templated = (v) => /\{\{|\{%|\$\{|\$[A-Za-z_]|@\w+@|<%|%\(\w+\)s|\{\$|\{env\./.test(v);
+    CADDY_CURVES = ["x25519", "secp256r1", "secp384r1", "secp521r1", "x25519mlkem768"];
+    isCaddyJson = (path, content) => /\.json$/i.test(path) || /^\s*\{\s*"/.test(content);
+  }
+});
+
+// src/engine/rules/hash.ts
+function weakHashFinding(opts) {
+  const { prefix: prefix2, offset, match, alg, hmac, around } = opts;
+  const name = alg === "md5" ? "MD5" : "SHA-1";
+  const use = hashUse(around, opts.site);
+  const fixedElsewhere = use === "integrity-external" || !!opts.site && fixedByOthers(opts.site);
+  const asset = hmac ? alg === "md5" ? ASSET.hmacMd5 : ASSET.hmacSha1 : alg === "md5" ? ASSET.md5 : ASSET.sha1;
+  const base = { category: "weak-hash", offset, match, asset, data: { alg, hmac } };
+  if (use === "non-security") {
+    return { ...base, ruleId: `${prefix2}.weak-hash.non-security`, tier: "exposed", severity: "info", title: `${name} used for a non-security purpose`, detail: "Fine for checksums and cache keys.", fix: none };
+  }
+  return {
+    ...base,
+    ruleId: hmac ? `${prefix2}.weak-hmac` : use === "password" ? `${prefix2}.weak-hash.password` : `${prefix2}.weak-hash`,
+    tier: hmac ? "exposed" : "broken",
+    severity: hmac ? "medium" : use === "password" ? "critical" : use === "security" ? "high" : "medium",
+    title: hmac ? `HMAC-${alg === "md5" ? "MD5" : "SHA1"} signature` : use === "password" ? `Passwords hashed with ${name}` : `${name} used for security`,
+    detail: hmac ? `HMAC with ${name} is deprecated by NIST. HMAC-SHA256 is the drop-in replacement when this code both creates and checks the signature.` : use === "password" ? `${name} is fast, so stolen password hashes crack quickly. ${opts.passwordFix}` : `${name} has practical collision attacks. Anything that relies on it to be unforgeable can be attacked today.`,
+    fix: use === "password" ? issue(PASSWORD_MIGRATION) : fixedElsewhere ? issue(FIXED_BY_OTHERS) : use === "security" || hmac ? codemod(opts.codemodId) : issue("Could not tell what this hash protects. If the digest is stored, changing it needs a migration.")
+  };
+}
+var ASYMMETRIC_DETAIL;
+var init_hash = __esm({
+  "src/engine/rules/hash.ts"() {
+    "use strict";
+    init_assets();
+    init_context();
+    init_util();
+    ASYMMETRIC_DETAIL = "RSA and elliptic-curve cryptography will be broken by a large quantum computer. Inventory item: plan the move to ML-KEM and ML-DSA for whatever protects long-lived data.";
+  }
+});
+
+// src/engine/rules/csharp.ts
+function csharpRules(ctx) {
+  const { file, code: code2 } = ctx;
+  const out = [];
+  const src2 = file.content;
+  const around = (off, b = 6, a = 6) => window(src2, lineOf(src2, off), b, a);
+  const hash2 = (offset, match, alg, hmac) => out.push(weakHashFinding({ prefix: "csharp", offset, match, alg, hmac, around: around(offset), site: hashSite(ctx, offset, alg), codemodId: "csharp.hash-upgrade", passwordFix: "Use Rfc2898DeriveBytes.Pbkdf2 with SHA-256 and 600,000 iterations, or ASP.NET Core Identity's PasswordHasher, and rehash on next login." }));
+  for (const m of all(/\b(MD5|SHA1)\.(?:Create|HashData|HashDataAsync)\s*\(/, code2)) hash2(m.index, m[0], m[1] === "MD5" ? "md5" : "sha1", false);
+  for (const a of all(/^\s*using\s+(\w+)\s*=\s*System\.Security\.Cryptography\.(MD5|SHA1)\s*;/m, code2)) {
+    if (a[1] === "MD5" || a[1] === "SHA1") continue;
+    for (const m of all(new RegExp(`\\b${a[1]}\\.(?:Create|HashData|HashDataAsync)\\s*\\(`), code2)) hash2(m.index, m[0], a[2] === "MD5" ? "md5" : "sha1", false);
+  }
+  for (const m of all(/\bnew\s+(MD5CryptoServiceProvider|MD5Cng|SHA1CryptoServiceProvider|SHA1Managed|SHA1Cng)\s*\(/, code2)) hash2(m.index, m[0], m[1].startsWith("MD5") ? "md5" : "sha1", false);
+  for (const m of all(/\b(?:new\s+HMAC(MD5|SHA1)\s*\(|HMAC(MD5|SHA1)\.HashData\s*\()/, code2)) hash2(m.index, m[0], (m[1] ?? m[2]) === "MD5" ? "md5" : "sha1", true);
+  for (const m of all(/\bMode\s*=\s*CipherMode\.ECB\b/, code2)) {
+    const before = code2.slice(Math.max(0, m.index - 600), m.index);
+    if (LEGACY_FACTORY.test(before)) continue;
+    const isAes = AES_FACTORY.test(before);
+    out.push({
+      ruleId: "csharp.cipher-ecb",
+      category: "weak-cipher",
+      tier: "broken",
+      severity: "high",
+      title: "AES in ECB mode",
+      detail: "ECB encrypts equal blocks to equal ciphertext, so patterns in the data show through, and nothing detects tampering. Use AesGcm with a random 12-byte nonce.",
+      offset: m.index,
+      match: m[0],
+      fix: isAes ? codemod("csharp.cipher-gcm") : issue("Could not find which cipher object is set to ECB."),
+      asset: ASSET.aesEcbAnySize
+    });
+  }
+  for (const m of all(/\.(EncryptEcb|DecryptEcb)\s*\(/, code2)) {
+    out.push({ ruleId: "csharp.cipher-ecb-oneshot", category: "weak-cipher", tier: "broken", severity: "high", title: `${m[1]} uses ECB mode`, detail: "ECB encrypts equal blocks to equal ciphertext and nothing detects tampering. Use AesGcm.", offset: m.index, match: m[0], fix: issue("The one-shot ECB API carries no nonce or tag, so the ciphertext format must change; needs a re-encryption plan."), asset: ASSET.aesEcbAnySize });
+  }
+  for (const m of all(LEGACY_FACTORY, code2)) {
+    const name = m[1] ?? m[2];
+    const asset = name.startsWith("Triple") ? ASSET.tdes : name.startsWith("RC2") ? ASSET.rc2 : ASSET.des;
+    out.push({ ruleId: "csharp.legacy-cipher", category: "weak-cipher", tier: "broken", severity: "high", title: `${asset.name} encryption`, detail: `${asset.name} is retired with practical attacks. Use AesGcm.`, offset: m.index, match: m[0], fix: issue("The key is not an AES key, so moving to AES-GCM needs a new key and a re-encryption plan for stored data."), asset });
+  }
+  for (const m of all(PROTOCOL_CHAIN, code2)) {
+    const members = [...m[0].matchAll(/\.(\w+)/g)].map((x) => x[1]);
+    const weak = members.filter((x) => WEAK_MEMBERS.has(x));
+    if (!weak.length) continue;
+    out.push({
+      ruleId: "csharp.tls-protocols",
+      category: "tls",
+      tier: "broken",
+      severity: "high",
+      title: `${m[1]} allows ${weak.map((w) => w === "Default" ? "Default (SSL 3 and TLS 1.0)" : w).join(", ")}`,
+      detail: "TLS 1.0, 1.1 and SSL are deprecated (RFC 8996) and disallowed by NIST SP 800-52r2. Allow TLS 1.2 and 1.3 only.",
+      offset: m.index,
+      match: m[0],
+      fix: codemod("csharp.tls-protocols"),
+      asset: ASSET.tls(MEMBER_VERSION[weak[0]])
+    });
+  }
+  const ACCEPT_ALL = /\b(?:ServerCertificateValidationCallback|ServerCertificateCustomValidationCallback|RemoteCertificateValidationCallback|CertificateValidationCallback)\s*\+?=\s*(?:(?:\([^()]*\)|\w+)\s*=>\s*(?:true\b|\{\s*return\s+true\s*;\s*\})|delegate\s*(?:\([^()]*\))?\s*\{\s*return\s+true\s*;\s*\})|\bDangerousAcceptAnyServerCertificateValidator\b/;
+  for (const m of all(ACCEPT_ALL, code2)) {
+    out.push({ ruleId: "csharp.tls-no-verify", category: "tls", tier: "broken", severity: "high", title: "TLS certificate validation accepts every certificate", detail: "The callback returns true whatever the certificate, so anyone on the network path can impersonate the server. Return true only when sslPolicyErrors is None, or pin the expected certificate.", offset: m.index, match: m[0].replace(/\s+/g, " ").slice(0, 80), fix: issue("Re-enabling validation needs the right CA or a pinned certificate for this service."), asset: ASSET.certKey });
+  }
+  for (const m of all(/\b(?:public|private|protected|internal|static|virtual|override|\s)*bool\s+(\w+)\s*\([^)]*\bSslPolicyErrors\s+\w+\s*\)\s*(?:\{\s*return\s+true\s*;\s*\}|=>\s*true\s*;)/, code2)) {
+    const at = m.index + m[0].indexOf(m[1]);
+    out.push({ ruleId: "csharp.tls-no-verify", category: "tls", tier: "broken", severity: "high", title: `${m[1]} accepts every certificate`, detail: "This certificate validation method returns true whatever the certificate, so anyone on the network path can impersonate the server.", offset: at, match: m[0].replace(/\s+/g, " ").slice(0, 80), fix: issue("Re-enabling validation needs the right CA or a pinned certificate for this service."), asset: ASSET.certKey });
+  }
+  const tokenFile = isTokenContext(declaredNames(ctx));
+  for (const m of all(/\bnew\s+Random\s*\(/, code2)) {
+    const field = /^[ \t]*(?:(?:private|protected|public|internal|static|final|readonly)\s+)+(?:java\.util\.)?Random\s+\w+\s*=\s*$/.test(lineBefore(code2, m.index));
+    if (!(field && tokenFile) && !isTokenContext(tokenNear(ctx, m.index), file.path)) continue;
+    out.push({ ruleId: "csharp.insecure-random", category: "randomness", tier: "exposed", severity: "high", title: "System.Random used for a token, nonce or secret", detail: "System.Random is predictable. Tokens, nonces and keys need RandomNumberGenerator.GetBytes or RandomNumberGenerator.GetInt32.", offset: m.index, match: m[0], fix: issue("RandomNumberGenerator has a different API; change the generator and check how its values are used."), asset: ASSET.prng });
+  }
+  for (const m of all(/\b(?:RSA\.Create|new\s+RSACryptoServiceProvider)\s*\(\s*(\d*)\s*\)|\bKeySize\s*=\s*(\d+)\s*;/, code2)) {
+    const bits = Number(m[1] || m[2]) || void 0;
+    if (m[2] !== void 0 && !/rsa/i.test(around(m.index, 3, 0))) continue;
+    if (bits && bits < 2048) out.push({ ruleId: "csharp.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: "RSA keys under 2048 bits are below every current standard. New keys should be 3072 bits.", offset: m.index, match: m[0], fix: codemod("csharp.rsa-key-size"), asset: ASSET.rsa(bits), data: { bits } });
+    if (m[2] === void 0) out.push(inventory(m.index, m[0], ASSET.rsa(bits), "RSA key"));
+  }
+  const inv = [
+    [/\bECDsa\.Create\s*\(/, ASSET.ecdsa, "ECDSA key"],
+    [/\bECDiffieHellman\.Create\s*\(/, ASSET.ecdh, "ECDH key agreement"],
+    [/\bDSA\.Create\s*\(/, ASSET.dsa, "DSA key"]
+  ];
+  for (const [re, asset, title] of inv) for (const m of all(re, code2)) out.push(inventory(m.index, m[0], asset, title));
+  return out;
+  function inventory(offset, match, asset, title) {
+    return { ruleId: "csharp.asymmetric", category: "pq-inventory", tier: "quantum", severity: "low", title, detail: ASYMMETRIC_DETAIL, offset, match, fix: none, asset };
+  }
+}
+function lineBefore(code2, offset) {
+  return code2.slice(code2.lastIndexOf("\n", offset - 1) + 1, offset);
+}
+var WEAK_MEMBERS, MEMBER_VERSION, AES_FACTORY, LEGACY_FACTORY, PROTOCOL_CHAIN;
+var init_csharp = __esm({
+  "src/engine/rules/csharp.ts"() {
+    "use strict";
+    init_assets();
+    init_source();
+    init_hash();
+    init_context();
+    init_util();
+    WEAK_MEMBERS = /* @__PURE__ */ new Set(["Ssl2", "Ssl3", "Tls", "Tls11", "Default"]);
+    MEMBER_VERSION = { Ssl2: "SSLv2", Ssl3: "SSLv3", Tls: "1.0", Tls11: "1.1", Default: "1.0" };
+    AES_FACTORY = /\bnew\s+(?:AesManaged|AesCryptoServiceProvider|RijndaelManaged)\b|\bAes\.Create\s*\(/;
+    LEGACY_FACTORY = /\b(?:new\s+(DESCryptoServiceProvider|TripleDESCryptoServiceProvider|RC2CryptoServiceProvider)\s*\(|(DES|TripleDES|RC2)\.Create\s*\()/;
+    PROTOCOL_CHAIN = /\b(SslProtocols|SecurityProtocolType)\.\w+(?:\s*\|\s*(?:SslProtocols|SecurityProtocolType)\.\w+)*/;
+  }
+});
+
+// src/engine/rules/go.ts
+function goRules(ctx) {
+  const { file, code: code2, facts } = ctx;
+  const out = [];
+  const src2 = file.content;
+  const around = (off, b = 6, a = 6) => window(src2, lineOf(src2, off), b, a);
+  const goMinor = nearest(facts.goMinorByDir, file.path);
+  const jwtModule = nearest(facts.goJwtByDir, file.path);
+  const imports = (path) => new RegExp(`"${path}"`).test(code2);
+  for (const alg of ["md5", "sha1"]) {
+    if (!imports(`crypto/${alg}`)) continue;
+    for (const m of all(new RegExp(`\\b${alg}\\.(Sum|New)\\b`), code2)) {
+      const line = src2.split("\n")[lineOf(src2, m.index) - 1] ?? "";
+      const isHmac = /hmac\.New\s*\(/.test(line);
+      const site = hashSite(ctx, m.index, alg);
+      const use = hashUse(around(m.index), site);
+      const asset = isHmac ? alg === "md5" ? ASSET.hmacMd5 : ASSET.hmacSha1 : alg === "md5" ? ASSET.md5 : ASSET.sha1;
+      const base = { category: "weak-hash", offset: m.index, match: m[0], asset, data: { alg, hmac: isHmac } };
+      if (use === "non-security") {
+        out.push({ ...base, ruleId: "go.weak-hash.non-security", tier: "exposed", severity: "info", title: `${alg.toUpperCase()} used for a non-security purpose`, detail: "Fine for checksums and cache keys.", fix: none });
+        continue;
+      }
+      out.push({
+        ...base,
+        ruleId: isHmac ? "go.weak-hmac" : use === "password" ? "go.weak-hash.password" : "go.weak-hash",
+        tier: isHmac ? "exposed" : "broken",
+        severity: isHmac ? "medium" : use === "password" ? "critical" : use === "security" ? "high" : "medium",
+        title: isHmac ? `HMAC-${alg.toUpperCase()} signature` : use === "password" ? `Passwords hashed with ${alg.toUpperCase()}` : `${alg.toUpperCase()} used for security`,
+        detail: isHmac ? `HMAC with ${alg.toUpperCase()} is deprecated by NIST. HMAC-SHA256 is the drop-in replacement when this code both creates and checks the signature.` : use === "password" ? `${alg.toUpperCase()} is fast, so stolen password hashes crack quickly. Use golang.org/x/crypto/argon2 or bcrypt and rehash on next login.` : `${alg.toUpperCase()} has practical collision attacks. Anything that relies on it to be unforgeable can be attacked today.`,
+        fix: use === "password" ? issue(PASSWORD_MIGRATION) : use === "integrity-external" || fixedByOthers(site) ? issue(FIXED_BY_OTHERS) : use === "security" || isHmac ? codemod("go.hash-upgrade") : issue("Could not tell what this hash protects. If the digest is stored, changing it needs a migration.")
+      });
+    }
+  }
+  if (imports("math/rand") || imports("math/rand/v2")) {
+    for (const m of all(/\brand\.(Intn|Int63|Int31n|Int|Read|Uint64|IntN|N)\s*\(/, code2)) {
+      if (!isTokenContext(tokenNear(ctx, m.index), file.path)) continue;
+      out.push({ ruleId: "go.math-rand-secret", category: "randomness", tier: "exposed", severity: "high", title: "math/rand used for a token or secret", detail: "math/rand is predictable. Tokens and keys need crypto/rand (rand.Read or rand.Text in Go 1.24+).", offset: m.index, match: m[0], fix: issue("Switching packages changes the API (crypto/rand returns errors); needs a manual rewrite."), asset: ASSET.prng });
+    }
+  }
+  for (const m of all(/\bMinVersion\s*:\s*tls\.Version(SSL30|TLS10|TLS11)\b/, code2)) {
+    const v = { SSL30: "SSLv3", TLS10: "1.0", TLS11: "1.1" }[m[1]] ?? m[1];
+    out.push({ ruleId: "go.tls-min-version", category: "tls", tier: "broken", severity: "high", title: `TLS minimum version set to ${v}`, detail: "TLS 1.0 and 1.1 are deprecated (RFC 8996) and disallowed by NIST SP 800-52r2. Set MinVersion to tls.VersionTLS12.", offset: m.index, match: m[0], fix: codemod("go.tls-min-version"), asset: ASSET.tls(v) });
+  }
+  for (const m of all(/\bInsecureSkipVerify\s*:\s*true\b|\.InsecureSkipVerify\s*=\s*true\b/, code2)) {
+    if (/\bVerify(?:PeerCertificate|Connection)\s*:/.test(code2.slice(m.index, m.index + 600).split(/\n\s*\}/)[0])) continue;
+    out.push({ ruleId: "go.tls-no-verify", category: "tls", tier: "broken", severity: "high", title: "TLS certificate verification disabled", detail: "InsecureSkipVerify lets anyone on the network path impersonate the server. Load the right CA into RootCAs instead.", offset: m.index, match: m[0], fix: issue("Re-enabling verification needs the right CA pool."), asset: ASSET.certKey });
+  }
+  for (const m of all(/\bCipherSuites\s*:\s*\[\]uint16\s*\{/, code2)) {
+    const open2 = m.index + m[0].length - 1;
+    const close = matchBracket(code2, open2, "go");
+    if (close < 0) continue;
+    const suites = code2.slice(open2 + 1, close).split(",").map((s) => s.trim()).filter(Boolean);
+    const f = weakSuiteFinding({ ruleId: "go.tls-weak-ciphers", offset: m.index, match: m[0], weak: suites.filter((s) => WEAK_GO_SUITE.test(s)), cbcOnly: cbcOnlyList(suites.join(",")), fix: codemod("go.tls-ciphers"), what: "CipherSuites" });
+    if (f) out.push(f);
+  }
+  for (const m of all(/\bCurvePreferences\s*(?::|=)\s*\[\]tls\.CurveID\s*\{/, code2)) {
+    const open2 = m.index + m[0].length - 1;
+    const close = matchBracket(code2, open2, "go");
+    if (close < 0) continue;
+    if (/MLKEM|Kyber/i.test(code2.slice(open2, close))) continue;
+    const group = goPqGroupFor(code2.slice(open2 + 1, close));
+    const nist = group === "SecP256r1MLKEM768";
+    const rt = pqRuntime("go", facts, file.path, { goGroup: group });
+    out.push({
+      ruleId: "go.tls-no-hybrid-pq",
+      category: "pq-key-exchange",
+      tier: "quantum",
+      severity: "medium",
+      title: `TLS key exchange excludes ${group}`,
+      detail: nist ? "CurvePreferences lists only NIST curves, which turns off hybrid post-quantum key exchange. The NIST hybrid group SecP256r1MLKEM768 (P-256 + ML-KEM-768, Go 1.26+) keeps the list within NIST curves. Traffic recorded today can be decrypted once a large quantum computer exists." : "CurvePreferences lists only classical curves, which turns off the hybrid post-quantum group (X25519MLKEM768, Go 1.24+). Traffic recorded today can be decrypted once a large quantum computer exists.",
+      offset: m.index,
+      match: m[0],
+      fix: rt.ok ? codemod("go.tls-hybrid-pq") : issue(pqRuntimeReason(rt, `add tls.${group} as the first entry of CurvePreferences and keep the existing curves after it.`, group)),
+      asset: ASSET.tlsGroups,
+      data: { goMinor: goMinor ?? 0, group }
+    });
+  }
+  for (const m of all(/tlsmlkem\s*=\s*0/, code2)) {
+    out.push({ ruleId: "go.godebug-no-mlkem", category: "pq-key-exchange", tier: "quantum", severity: "medium", title: "Hybrid post-quantum key exchange disabled by GODEBUG", detail: "tlsmlkem=0 turns off X25519MLKEM768.", offset: m.index, match: m[0], fix: issue("Usually set to work around a middlebox; confirm before removing."), asset: ASSET.tlsGroups });
+  }
+  for (const m of all(/\b(des\.NewCipher|des\.NewTripleDESCipher|rc4\.NewCipher|blowfish\.NewCipher)\s*\(/, code2)) {
+    const asset = m[1].startsWith("rc4") ? ASSET.rc4 : m[1].includes("Triple") ? ASSET.tdes : m[1].startsWith("blowfish") ? ASSET.blowfish : ASSET.des;
+    out.push({ ruleId: "go.legacy-cipher", category: "weak-cipher", tier: "broken", severity: "high", title: `${asset.name} encryption`, detail: `${asset.name} is retired with practical attacks. Use AES-256-GCM (cipher.NewGCM).`, offset: m.index, match: m[0], fix: issue("Changing the cipher changes the ciphertext format; stored data needs a migration plan."), asset });
+  }
+  for (const m of all(/\brsa\.GenerateKey\s*\(/, code2)) {
+    const open2 = m.index + m[0].length - 1;
+    const close = matchBracket(code2, open2, "go");
+    const args = close > 0 ? splitArgs(code2, open2, close, "go") : [];
+    const bits = args[1] ? Number(code2.slice(args[1][0], args[1][1]).trim()) : NaN;
+    if (Number.isFinite(bits) && bits < 2048) {
+      out.push({ ruleId: "go.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: "RSA keys under 2048 bits are below every current standard (Go 1.24 refuses them by default). New keys should be 3072 bits.", offset: m.index, match: m[0] + bits, fix: codemod("go.rsa-key-size"), asset: ASSET.rsa(bits), data: { bits } });
+    }
+    out.push(inventory("go.asymmetric-keygen", m.index, m[0], ASSET.rsa(Number.isFinite(bits) ? bits : void 0), "RSA key generation"));
+  }
+  const inv = [
+    [/\becdsa\.(?:GenerateKey|Sign|SignASN1)\s*\(/, ASSET.ecdsa, "ECDSA keys or signatures"],
+    [/\becdh\.(?:P256|P384|P521|X25519)\s*\(\s*\)/, ASSET.ecdh, "ECDH key agreement"],
+    [/\becdsa\.(?:Verify|VerifyASN1)\s*\(/, ASSET.ecdsa, "ECDSA signature verification"],
+    [/\brsa\.(?:SignPKCS1v15|SignPSS|VerifyPKCS1v15|VerifyPSS)\s*\(/, ASSET.rsa(), "RSA signature"],
+    [/\brsa\.(?:EncryptPKCS1v15|EncryptOAEP|DecryptPKCS1v15|DecryptOAEP)\s*\(/, ASSET.rsa(), "RSA encryption"],
+    [/\bed25519\.(?:Sign|Verify)\s*\(/, ASSET.eddsa, "Ed25519 signature"],
+    [/\bed25519\.GenerateKey\s*\(/, ASSET.eddsa, "Ed25519 signing key"],
+    [/\btls\.LoadX509KeyPair\s*\(/, ASSET.certKey, "TLS certificate key"],
+    [/jwt\.SigningMethod(?:RS|ES|PS)\d{3}\b/, ASSET.jwtAsym("RS/ES"), "JWT signed with an RSA or EC key"]
+  ];
+  for (const [re, asset, title] of inv) for (const m of all(re, code2)) out.push(inventory("go.asymmetric", m.index, m[0], asset, title));
+  if (/"github\.com\/(?:golang-jwt\/jwt|dgrijalva\/jwt-go)(?:\/v\d+)?"/.test(code2)) {
+    for (const m of all(/\bjwt\.SigningMethodNone\b|\bjwt\.UnsafeAllowNoneSignatureType\b/, code2)) {
+      out.push({ ruleId: "go.jwt-alg-none", category: "jwt", tier: "broken", severity: "critical", title: "JWT accepts alg none", detail: "Accepting none lets anyone forge a token.", offset: m.index, match: m[0], fix: issue("Remove the none signing method and the unsafe constant."), asset: ASSET.jwtNone });
+    }
+    for (const m of all(/\bjwt\.(Parse|ParseWithClaims)\s*\(/, code2)) {
+      const open2 = m.index + m[0].length - 1;
+      const close = matchBracket(code2, open2, "go");
+      if (close < 0) continue;
+      const call = code2.slice(open2, close + 1);
+      if (/WithValidMethods/.test(call)) continue;
+      if (/\.Method\.\(\s*\*jwt\.SigningMethod(?:HMAC|RSA|RSAPSS|ECDSA|Ed25519)\s*\)/.test(call) && /!ok|ok\s*==\s*false/.test(call)) continue;
+      const keyfuncChecksMethod = /SigningMethod(HMAC|RSA|ECDSA|Ed25519)\b/.exec(call);
+      const signAlg = singleJwtAlg(facts, "go");
+      const alg = signAlg && (!keyfuncChecksMethod || keyfuncChecksMethod[1] === "HMAC" && signAlg.startsWith("HS") || keyfuncChecksMethod[1] === "RSA" && /^(RS|PS)/.test(signAlg) || keyfuncChecksMethod[1] === "ECDSA" && signAlg.startsWith("ES")) ? signAlg : null;
+      const v5 = jwtModule === "github.com/golang-jwt/jwt/v5";
+      out.push({
+        ruleId: "go.jwt-unpinned",
+        category: "jwt",
+        tier: "exposed",
+        severity: keyfuncChecksMethod ? "medium" : "high",
+        title: "JWT parsed without jwt.WithValidMethods",
+        detail: keyfuncChecksMethod ? "The key function checks the method family, but not the exact algorithm. jwt.WithValidMethods pins it and survives future edits to the key function." : "The parser trusts the algorithm named in the token header, which enables algorithm-confusion attacks. Pin the algorithm with jwt.WithValidMethods.",
+        offset: m.index,
+        match: m[0],
+        fix: alg && v5 ? codemod("go.jwt-pin") : issue(v5 ? "Could not tell which single algorithm the app signs with." : "jwt.WithValidMethods needs golang-jwt v5; upgrade first."),
+        asset: alg ? ASSET.jwtHmac(alg) : void 0,
+        data: { alg: alg ?? "" }
+      });
+    }
+  }
+  return out;
+  function inventory(ruleId, offset, match, asset, title) {
+    return { ruleId, category: "pq-inventory", tier: "quantum", severity: "low", title, detail: "RSA and elliptic-curve cryptography will be broken by a large quantum computer. Inventory item: Go 1.24+ ships crypto/mlkem for key exchange; plan the move for whatever protects long-lived data.", offset, match, fix: none, asset };
+  }
+}
+var WEAK_GO_SUITE;
+var init_go = __esm({
+  "src/engine/rules/go.ts"() {
+    "use strict";
+    init_assets();
+    init_context();
+    init_facts();
+    init_pq();
+    init_source();
+    init_util();
+    WEAK_GO_SUITE = /_RC4_|_3DES_|_DES_|_NULL_|_EXPORT_/;
+  }
+});
+
+// src/engine/rules/java.ts
+function javaRules(ctx) {
+  const { file } = ctx;
+  const { code: code2, at } = inlineConstants(ctx.code);
+  const out = [];
+  const src2 = file.content;
+  const around = (off, b = 6, a = 6) => window(src2, lineOf(src2, at(off)), b, a);
+  for (const m of all(/\bCipher\.getInstance\s*\(\s*"([^"]+)"/, code2)) {
+    const [alg = "", mode] = m[1].toUpperCase().split("/");
+    if (alg === "RSA" || alg.startsWith("ECIES")) {
+      out.push(inventory(m.index, m[0], alg === "RSA" ? ASSET.rsa() : ASSET.ecdh, `${alg} encryption`));
+      continue;
+    }
+    if (LEGACY_CIPHER[alg]) {
+      const asset = LEGACY_CIPHER[alg];
+      out.push({ ruleId: "java.legacy-cipher", category: "weak-cipher", tier: "broken", severity: "high", title: `${asset.name} encryption`, detail: `${asset.name} is retired with practical attacks. Use AES/GCM/NoPadding.`, offset: m.index, match: m[0], fix: issue("The key is not an AES key, so moving to AES-GCM needs a new key and a re-encryption plan for stored data."), asset });
+      continue;
+    }
+    if (alg === "AES" && (mode === void 0 || mode === "ECB")) {
+      out.push({
+        ruleId: "java.cipher-ecb",
+        category: "weak-cipher",
+        tier: "broken",
+        severity: "high",
+        title: mode ? "AES in ECB mode" : 'Cipher.getInstance("AES") defaults to ECB mode',
+        detail: "ECB encrypts equal blocks to equal ciphertext, so patterns in the data show through, and nothing detects tampering. Use AES/GCM/NoPadding with a random 12-byte IV.",
+        offset: m.index,
+        match: m[0],
+        fix: codemod("java.cipher-gcm"),
+        asset: ASSET.aesEcbAnySize,
+        data: { transformation: m[1] }
+      });
+    }
+  }
+  const hash2 = (offset, match, alg, hmac) => out.push(weakHashFinding({ prefix: "java", offset, match, alg, hmac, around: around(offset), site: hashSite(ctx, at(offset), alg), codemodId: "java.hash-upgrade", passwordFix: "Use Argon2 or bcrypt (Spring Security's PasswordEncoder) and rehash on next login." }));
+  for (const m of all(/\bMessageDigest\.getInstance\s*\(\s*"(MD5|MD2|SHA-?1|SHA)"/i, code2)) hash2(m.index, m[0], /md/i.test(m[1]) ? "md5" : "sha1", false);
+  for (const m of all(/\bMac\.getInstance\s*\(\s*"Hmac(MD5|SHA1)"/i, code2)) hash2(m.index, m[0], m[1].toLowerCase() === "md5" ? "md5" : "sha1", true);
+  for (const m of all(/\bDigestUtils\.(md5|sha1|sha)(Hex)?\s*\(/, code2)) hash2(m.index, m[0], m[1] === "md5" ? "md5" : "sha1", false);
+  for (const m of all(/\bSSLContext\.getInstance\s*\(\s*"(SSL|SSLv2|SSLv3|TLSv1|TLSv1\.1)"/, code2)) {
+    const v = m[1] === "SSL" ? "SSLv3" : m[1] === "TLSv1" ? "1.0" : m[1] === "TLSv1.1" ? "1.1" : m[1];
+    out.push({
+      ruleId: "java.tls-context-version",
+      category: "tls",
+      tier: "broken",
+      severity: m[1] === "SSL" ? "medium" : "high",
+      title: `SSLContext created for ${m[1]}`,
+      detail: 'TLS 1.0, 1.1 and SSL are deprecated (RFC 8996). An SSLContext named for them also caps the versions it offers. Use SSLContext.getInstance("TLS"), which negotiates TLS 1.3 and 1.2 on current JDKs.',
+      offset: m.index,
+      match: m[0],
+      fix: codemod("java.tls-context"),
+      asset: ASSET.tls(v)
+    });
+  }
+  for (const m of all(/\bsetEnabledProtocols\s*\(\s*new\s+String\s*\[\s*\]\s*\{/, code2)) {
+    const open2 = m.index + m[0].length - 1;
+    const close = matchBracket(code2, open2, "java");
+    if (close < 0) continue;
+    const items = splitArgs(code2, open2, close, "java").map(([a, b]) => code2.slice(a, b).trim().replace(/^"|"$/g, ""));
+    const weak = items.filter((i) => WEAK_PROTOCOLS.has(i));
+    if (!weak.length) continue;
+    out.push({ ruleId: "java.tls-protocols", category: "tls", tier: "broken", severity: "high", title: `TLS protocols include ${weak.join(", ")}`, detail: "TLS 1.0, 1.1 and SSL are deprecated (RFC 8996) and disallowed by NIST SP 800-52r2.", offset: m.index, match: m[0], fix: codemod("java.tls-protocols"), asset: ASSET.tls(weak[0] === "TLSv1" ? "1.0" : weak[0] === "TLSv1.1" ? "1.1" : weak[0]) });
+  }
+  for (const m of all(/\b(\w+)\s*=\s*KeyPairGenerator\.getInstance\s*\(\s*"(\w+)"/, code2)) {
+    const alg = m[2].toUpperCase();
+    let bits;
+    if (alg === "RSA") {
+      const init = new RegExp(`\\b${m[1]}\\.initialize\\s*\\(\\s*(\\d+)`).exec(code2.slice(m.index));
+      if (init) {
+        bits = Number(init[1]);
+        const offset = m.index + init.index;
+        if (bits < 2048) out.push({ ruleId: "java.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: "RSA keys under 2048 bits are below every current standard. New keys should be 3072 bits.", offset, match: init[0], fix: codemod("java.rsa-key-size"), asset: ASSET.rsa(bits), data: { bits } });
+      }
+    }
+    const asset = alg === "RSA" ? ASSET.rsa(bits) : alg === "EC" ? ASSET.ecdsa : alg === "DSA" ? ASSET.dsa : alg === "DH" || alg === "DIFFIEHELLMAN" ? ASSET.dh : alg === "X25519" || alg === "XDH" ? ASSET.x25519 : alg.startsWith("ED") ? ASSET.eddsa : null;
+    if (asset) out.push(inventory(m.index, m[0], asset, `${m[2]} key generation`));
+  }
+  for (const m of all(/\bnew\s+RSAKeyGenParameterSpec\s*\(\s*(\d+)/, code2)) {
+    const bits = Number(m[1]);
+    if (bits < 2048) out.push({ ruleId: "java.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: "RSA keys under 2048 bits are below every current standard. New keys should be 3072 bits.", offset: m.index, match: m[0], fix: codemod("java.rsa-key-size"), asset: ASSET.rsa(bits), data: { bits } });
+  }
+  for (const m of all(/\bSignature\.getInstance\s*\(\s*"(\w*?with(RSA|ECDSA|DSA)\w*|Ed25519|EdDSA|RSASSA-PSS)"/i, code2)) {
+    const kind = (m[2] ?? m[1]).toUpperCase();
+    out.push(inventory(m.index, m[0], kind === "RSA" || kind === "RSASSA-PSS" ? ASSET.rsa() : kind === "ECDSA" ? ASSET.ecdsa : kind === "DSA" ? ASSET.dsa : ASSET.eddsa, `${m[1]} signatures`));
+  }
+  for (const m of all(/\bKeyAgreement\.getInstance\s*\(\s*"(ECDH|DH|DiffieHellman|X25519|XDH)"/i, code2)) {
+    out.push(inventory(m.index, m[0], /^ecdh$/i.test(m[1]) ? ASSET.ecdh : /x/i.test(m[1]) ? ASSET.x25519 : ASSET.dh, `${m[1]} key agreement`));
+  }
+  for (const m of all(/\bvoid\s+checkServerTrusted\s*\([^)]*\)\s*(?:throws\s+[\w.,\s]+)?\{\s*\}|\bboolean\s+verify\s*\(\s*String\s+\w+\s*,\s*SSLSession\s+\w+\s*\)\s*\{\s*return\s+true\s*;\s*\}|\bsetHostnameVerifier\s*\(\s*(?:\(\s*\w+\s*,\s*\w+\s*\)\s*->\s*true|NoopHostnameVerifier\.INSTANCE|SSLConnectionSocketFactory\.ALLOW_ALL_HOSTNAME_VERIFIER)/, code2)) {
+    const hostname = !/checkServerTrusted/.test(m[0]);
+    out.push({ ruleId: "java.tls-no-verify", category: "tls", tier: "broken", severity: "high", title: hostname ? "TLS hostname verification disabled" : "Trust manager accepts every certificate", detail: "Anyone on the network path can impersonate the server. Use the default trust manager, or load the right CA into a KeyStore and build the TrustManagerFactory from it.", offset: m.index, match: m[0].replace(/\s+/g, " ").slice(0, 80), fix: issue("Re-enabling verification needs the right CA for this service."), asset: ASSET.certKey });
+  }
+  const pqRt = pqRuntime("java", ctx.facts, file.path);
+  for (const m of all(/\bSystem\.setProperty\s*\(\s*"jdk\.tls\.namedGroups"\s*,\s*(?:("[^"]*"(?:\s*\+\s*"[^"]*")*)\s*\)|([^;]*\?\s*"([^"]*)"[^;]*?)\)\s*;)|\bsetNamedGroups(?:Method)?\s*\(\s*(?:\w+\s*,\s*)?new\s+String\s*\[\s*\]\s*\{([^}]*)\}/, code2)) {
+    const literals = m[1] != null ? [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]).join("") : (m[3] ?? m[4] ?? "").replace(/"/g, "");
+    const groups = literals.split(",").map((g) => g.trim()).filter(Boolean);
+    if (!groups.length || groups.some((g) => /mlkem/i.test(g)) || /mlkem/i.test(m[0])) continue;
+    const literal = m[1] != null || m[4] != null;
+    out.push({
+      ruleId: "java.tls-no-hybrid-pq",
+      category: "pq-key-exchange",
+      tier: "quantum",
+      severity: "medium",
+      title: "TLS key exchange excludes X25519MLKEM768",
+      detail: `The named groups are pinned to ${groups.join(", ")}, which rules out the hybrid post-quantum group JDK 27 offers by default. Traffic recorded today can be decrypted once a large quantum computer exists.`,
+      offset: m.index,
+      match: m[0].replace(/\s+/g, " ").slice(0, 80),
+      fix: pqRt.ok && literal ? codemod("java.tls-hybrid-pq") : pqRt.ok ? issue(`The group list is computed, not a literal, so it is not edited automatically: put "X25519MLKEM768" first wherever it is built and keep ${groups.join(", ")} after it.`) : issue(pqRuntimeReason(pqRt, `put "X25519MLKEM768" first in the group list and keep ${groups.join(", ")} after it.`)),
+      asset: ASSET.tlsGroups,
+      data: { groups: groups.join(",") }
+    });
+  }
+  const tokenFile = isTokenContext(declaredNames(ctx));
+  for (const m of all(/\bnew\s+Random\s*\(|\bMath\.random\s*\(\s*\)/, code2)) {
+    if (/\bnew\s+(?:java\.security\.)?SecureRandom/.test(m[0])) continue;
+    const field = /^[ \t]*(?:(?:private|protected|public|internal|static|final|readonly)\s+)+(?:java\.util\.)?Random\s+\w+\s*=\s*$/.test(lineBefore2(code2, m.index));
+    if (!(field && tokenFile) && !isTokenContext(tokenNear(ctx, at(m.index)), file.path)) continue;
+    out.push({ ruleId: "java.insecure-random", category: "randomness", tier: "exposed", severity: "high", title: "java.util.Random used for a token, nonce or secret", detail: "java.util.Random is a 48-bit linear congruential generator: a couple of outputs reveal every future value. Tokens, nonces and keys need java.security.SecureRandom.", offset: m.index, match: m[0], fix: issue("SecureRandom has a different API for some calls; change the generator and check how its values are used."), asset: ASSET.prng });
+  }
+  for (const f of out) f.offset = at(f.offset);
+  return out;
+  function inventory(offset, match, asset, title) {
+    return { ruleId: "java.asymmetric", category: "pq-inventory", tier: "quantum", severity: "low", title, detail: ASYMMETRIC_DETAIL, offset, match, fix: none, asset };
+  }
+}
+function inlineConstants(code2) {
+  const consts = /* @__PURE__ */ new Map();
+  for (const m of all(/\bstatic\s+final\s+String\s+([A-Z_][A-Z0-9_]*)\s*=\s*"([^"\n]*)"\s*;/, code2)) consts.set(m[1], m[2]);
+  if (!consts.size) return { code: code2, at: (o) => o };
+  const shifts = [];
+  let delta = 0;
+  const out = code2.replace(new RegExp(`(getInstance\\s*\\(\\s*)(${[...consts.keys()].join("|")})\\b`, "g"), (whole, pre, name, offset) => {
+    const lit2 = `"${consts.get(name)}"`;
+    delta += lit2.length - name.length;
+    shifts.push({ from: offset + whole.length + delta, delta });
+    return pre + lit2;
+  });
+  return {
+    code: out,
+    at: (o) => {
+      let d = 0;
+      for (const s of shifts) if (o >= s.from) d = s.delta;
+      return o - d;
+    }
+  };
+}
+function lineBefore2(code2, offset) {
+  return code2.slice(code2.lastIndexOf("\n", offset - 1) + 1, offset);
+}
+var WEAK_PROTOCOLS, LEGACY_CIPHER;
+var init_java = __esm({
+  "src/engine/rules/java.ts"() {
+    "use strict";
+    init_assets();
+    init_source();
+    init_hash();
+    init_context();
+    init_pq();
+    init_util();
+    WEAK_PROTOCOLS = /* @__PURE__ */ new Set(["SSLv2", "SSLv3", "TLSv1", "TLSv1.1"]);
+    LEGACY_CIPHER = { DES: ASSET.des, DESEDE: ASSET.tdes, TRIPLEDES: ASSET.tdes, RC4: ASSET.rc4, ARCFOUR: ASSET.rc4, BLOWFISH: ASSET.blowfish, RC2: ASSET.rc2 };
+  }
+});
+
+// src/engine/rules/js.ts
+function jwtBindings(code2) {
+  const ns = /* @__PURE__ */ new Set();
+  const verify2 = /* @__PURE__ */ new Set();
+  const sign = /* @__PURE__ */ new Set();
+  for (const m of all(/(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"]jsonwebtoken['"]\s*\)/, code2)) ns.add(m[1]);
+  for (const m of all(/import\s+(?:\*\s+as\s+)?(\w+)\s+from\s+['"]jsonwebtoken['"]/, code2)) ns.add(m[1]);
+  const named = [
+    ...all(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*['"]jsonwebtoken['"]\s*\)/, code2),
+    ...all(/import\s*\{([^}]*)\}\s*from\s*['"]jsonwebtoken['"]/, code2)
+  ];
+  for (const m of named) {
+    for (const part of m[1].split(",")) {
+      const [orig, alias] = part.split(/\s*(?::|\bas\b)\s*/).map((s) => s.trim());
+      const local = alias || orig;
+      if (orig === "verify") verify2.add(local);
+      if (orig === "sign") sign.add(local);
+    }
+  }
+  return { ns: [...ns], verify: [...verify2], sign: [...sign] };
+}
+function isNodeCryptoCall(code2, offset, fn) {
+  const before = code2.slice(Math.max(0, offset - 200), offset);
+  if (/require\(\s*['"](?:node:)?crypto['"]\s*\)\s*\.\s*$/.test(before)) return true;
+  const member = before.match(/([\w$]+)\s*(\?\.|\.)\s*$/);
+  if (member) {
+    const recv = member[1];
+    if (/crypto/i.test(recv)) return true;
+    if (/\.\s*[\w$]+\s*(\?\.|\.)\s*$/.test(before)) return false;
+    const esc3 = recv.replace(/\$/g, "\\$");
+    return new RegExp(`(?:const|let|var)\\s+${esc3}\\s*=\\s*require\\(\\s*['"](?:node:)?crypto['"]\\s*\\)|import\\s+(?:\\*\\s+as\\s+)?${esc3}\\s+from\\s+['"](?:node:)?crypto['"]`).test(code2);
+  }
+  for (const m of [
+    ...all(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*['"](?:node:)?crypto['"]\s*\)/, code2),
+    ...all(/import\s*\{([^}]*)\}\s*from\s*['"](?:node:)?crypto['"]/, code2)
+  ]) {
+    for (const part of m[1].split(",")) {
+      const [orig, alias] = part.split(/\s*(?::|\bas\b)\s*/).map((s) => s.trim());
+      if ((alias || orig) === fn && orig === fn) return true;
+    }
+  }
+  return false;
+}
+function resolveString(code2, content, expr) {
+  const lit2 = expr.trim().match(/^(['"`])(.*)\1$/s);
+  if (lit2) return { value: lit2[2], offset: -1 };
+  const fallback = expr.match(/\|\|\s*(['"])(.*?)\1\s*$/) ?? expr.match(/\?\?\s*(['"])(.*?)\1\s*$/);
+  if (fallback) return { value: fallback[2], offset: -1 };
+  const id = expr.trim().match(/^[A-Za-z_$][\w$]*$/);
+  if (!id) return null;
+  const decl = new RegExp(`(?:const|let|var)\\s+${id[0].replace(/\$/g, "\\$")}\\s*=\\s*(?:process\\.env\\.\\w+\\s*(?:\\|\\||\\?\\?)\\s*)?(['"])(.*?)\\1`).exec(code2);
+  return decl ? { value: decl[2], offset: decl.index } : null;
+}
+function jsRules(ctx) {
+  const { file, code: code2, facts } = ctx;
+  const out = [];
+  const src2 = file.content;
+  const around = (off, b = 6, a = 6) => window(src2, lineOf(src2, off), b, a);
+  const nodeMajor = nearest(facts.nodeMajorByDir, file.path);
+  const browser = looksLikeBrowser(file.path, code2);
+  const usesNodeCrypto = /require\(\s*['"](node:)?crypto['"]\s*\)|from\s+['"](node:)?crypto['"]/.test(code2);
+  for (const m of all(/\bcreate(Hash|Hmac)\s*\(\s*(['"])(md5|sha1|sha-1|md4|ripemd160)\2/i, code2)) {
+    const isHmac = m[1] === "Hmac";
+    const alg = m[3].toLowerCase().replace("-", "");
+    const site = hashSite(ctx, m.index, alg === "md5" || alg === "sha1" ? alg : void 0);
+    const use = hashUse(around(m.index), site);
+    const base = { category: "weak-hash", offset: m.index, match: m[0], data: { alg, hmac: isHmac } };
+    if (use === "non-security") {
+      out.push({ ...base, ruleId: "js.weak-hash.non-security", tier: "exposed", severity: "info", title: `${alg.toUpperCase()} used for a non-security purpose`, detail: "Fine for checksums and cache keys. Listed in the CBOM so the inventory is complete.", fix: none, asset: alg === "md5" ? ASSET.md5 : ASSET.sha1 });
+      continue;
+    }
+    if (isHmac) {
+      out.push({
+        ...base,
+        ruleId: "js.weak-hmac",
+        tier: "exposed",
+        severity: "medium",
+        title: `HMAC-${alg.toUpperCase()} signature`,
+        detail: `HMAC with ${alg.toUpperCase()} is deprecated by NIST and fails most compliance reviews. HMAC-SHA256 is the drop-in replacement when this code both creates and checks the signature.`,
+        fix: use === "integrity-external" || fixedByOthers(site) ? issue(FIXED_BY_OTHERS) : codemod("js.hash-upgrade"),
+        asset: alg === "md5" ? ASSET.hmacMd5 : ASSET.hmacSha1
+      });
+      continue;
+    }
+    out.push({
+      ...base,
+      ruleId: use === "password" ? "js.weak-hash.password" : "js.weak-hash",
+      tier: "broken",
+      severity: use === "password" ? "critical" : use === "security" ? "high" : "medium",
+      title: use === "password" ? `Passwords hashed with ${alg.toUpperCase()}` : `${alg.toUpperCase()} used for security`,
+      detail: use === "password" ? `${alg.toUpperCase()} is fast, so stolen password hashes can be cracked at billions of guesses per second. Passwords need a slow, salted KDF (scrypt, Argon2id or bcrypt) and a migration that rehashes on next login.` : `${alg.toUpperCase()} has practical collision attacks. Anything that relies on it to be unforgeable (tokens, signatures, integrity checks) can be attacked today.`,
+      fix: use === "password" ? issue(PASSWORD_MIGRATION) : use === "security" ? codemod("js.hash-upgrade") : use === "integrity-external" ? issue(FIXED_BY_OTHERS) : issue("Could not tell what this hash protects. If the digest is stored or compared with stored values, changing it needs a migration."),
+      asset: alg === "md5" ? ASSET.md5 : ASSET.sha1
+    });
+  }
+  for (const m of all(/(['"])((?:aes|aria|camellia)-(128|192|256)-ecb|des-ecb|des(?:-ede3?)?(?:-cbc|-cfb|-ofb)?|des3|rc4(?:-\d+)?|bf(?:-cbc|-ecb|-cfb|-ofb)?|blowfish)\1/i, code2)) {
+    if (!/\bcreate(?:De)?cipher(?:iv)?\s*\(/i.test(code2)) continue;
+    if (/^\s*(?:export\s+)?type\s/.test(lineTextAt(src2, m.index))) continue;
+    if (/^(?:bf|des|des3|rc4)$/i.test(m[2]) && !/create(?:De)?cipher(?:iv)?\s*\(|cipher|algorithm|\balg\b/i.test(lineTextAt(src2, m.index))) continue;
+    const name = m[2].toLowerCase();
+    const ecb = name.endsWith("-ecb") && !name.startsWith("des") && !name.startsWith("bf");
+    const asset = ecb ? ASSET.aesEcb(Number(m[3])) : name.startsWith("rc4") ? ASSET.rc4 : name.startsWith("bf") || name === "blowfish" ? ASSET.blowfish : name.includes("ede") || name === "des3" ? ASSET.tdes : ASSET.des;
+    out.push({
+      ruleId: ecb ? "js.aes-ecb" : "js.legacy-cipher",
+      category: "weak-cipher",
+      tier: "broken",
+      severity: "high",
+      title: ecb ? "AES in ECB mode" : `${asset.name} encryption`,
+      detail: ecb ? "ECB encrypts identical blocks to identical ciphertext, so patterns in the data leak, and nothing detects tampering. AES-256-GCM with a random IV fixes both." : `${asset.name} is a retired cipher with practical attacks. AES-256-GCM is the replacement.`,
+      offset: m.index,
+      match: m[0],
+      fix: browser ? issue("Browser code: node:crypto is not available.") : codemod("js.cipher-gcm"),
+      asset,
+      data: { cipher: name }
+    });
+  }
+  for (const m of all(/\bcreate(Cipher|Decipher)\s*\(/, code2)) {
+    if (!isNodeCryptoCall(code2, m.index, m[0].replace(/\s*\($/, ""))) continue;
+    out.push({
+      ruleId: "js.create-cipher",
+      category: "weak-cipher",
+      tier: "broken",
+      severity: "high",
+      title: m[1] === "Decipher" ? "crypto.createDecipher without an IV" : "crypto.createCipher without an IV",
+      detail: "createCipher derives the key from a password with one round of MD5 and uses no random IV, so equal plaintexts give equal ciphertexts. It was removed in Node 22. createCipheriv with AES-256-GCM, a random IV and an authentication tag replaces it.",
+      offset: m.index,
+      match: m[0],
+      fix: codemod("js.cipher-gcm"),
+      asset: ASSET.aesUnknownIv
+    });
+  }
+  for (const m of all(/\bMath\.random\s*\(\s*\)/, code2)) {
+    if (!isTokenContext(tokenNear(ctx, m.index), file.path)) continue;
+    const rest = code2.slice(m.index);
+    const before = code2.slice(Math.max(0, m.index - 16), m.index);
+    const toString36 = /^Math\.random\(\)\.toString\(\s*36\s*\)(?:\.(?:substring|substr|slice)\(\s*2\s*(?:,\s*\d+\s*)?\))?/.test(rest);
+    const floorMul = /Math\.floor\(\s*$/.test(before) && /^Math\.random\(\)\s*\*/.test(rest);
+    const fixable = !browser && (toString36 || floorMul);
+    out.push({
+      ruleId: "js.math-random-secret",
+      category: "randomness",
+      tier: "exposed",
+      severity: "high",
+      title: "Math.random used for a token or secret",
+      detail: "Math.random is not a cryptographic generator. Its output can be predicted from a few observed values, so tokens built from it can be guessed. crypto.randomBytes and crypto.randomInt draw from the operating system's secure generator.",
+      offset: m.index,
+      match: m[0],
+      fix: fixable ? codemod("js.secure-random") : issue(browser ? "Browser code: use crypto.getRandomValues or crypto.randomUUID." : "The expression shape is not one the codemod rewrites safely."),
+      asset: ASSET.prng,
+      data: { form: toString36 ? "toString36" : floorMul ? "floorMul" : "other" }
+    });
+  }
+  for (const m of all(/\bcreate(Sign|Verify)\s*\(\s*(['"])((?:RSA-)?(?:MD5|SHA1|SHA-1)|md5WithRSAEncryption|sha1WithRSAEncryption|ecdsa-with-SHA1)\2/i, code2)) {
+    const alg = /md5/i.test(m[3]) ? "md5" : "sha1";
+    out.push({
+      ruleId: "js.weak-signature",
+      category: "weak-hash",
+      tier: "broken",
+      severity: "high",
+      title: `${m[1] === "Sign" ? "Signature created" : "Signature verified"} with ${alg === "md5" ? "MD5" : "SHA-1"}`,
+      detail: `${m[3]} signs a ${alg === "md5" ? "MD5" : "SHA-1"} digest, which has practical collision attacks: two documents can share one signature. Use RSA-SHA256 or stronger.`,
+      offset: m.index,
+      match: m[0],
+      fix: issue("The signature algorithm is part of the signed format, so the verifier has to accept the new algorithm first; it cannot change in one pull request."),
+      asset: alg === "md5" ? ASSET.md5 : ASSET.sha1,
+      data: { alg }
+    });
+  }
+  for (const m of all(/\bminVersion\s*:\s*(['"])(TLSv1(?:\.1)?|SSLv3)\1/, code2)) {
+    out.push({
+      ruleId: "js.tls-min-version",
+      category: "tls",
+      tier: "broken",
+      severity: "high",
+      title: `TLS minimum version set to ${m[2]}`,
+      detail: "TLS 1.0 and 1.1 were formally deprecated in 2021 (RFC 8996) and are disallowed by NIST SP 800-52r2 and PCI DSS. Set the minimum to TLS 1.2.",
+      offset: m.index,
+      match: m[0],
+      fix: codemod("js.tls-min-version"),
+      asset: ASSET.tls(m[2].replace("TLSv", "")),
+      data: { value: m[2] }
+    });
+  }
+  for (const m of all(/\bsecureProtocol\s*:\s*(['"])(SSLv2|SSLv3|TLSv1|TLSv1_1)_(?:server_|client_)?method\1/, code2)) {
+    out.push({
+      ruleId: "js.tls-secure-protocol",
+      category: "tls",
+      tier: "broken",
+      severity: "high",
+      title: `TLS pinned to ${m[2]} with secureProtocol`,
+      detail: "secureProtocol pins one legacy protocol version. Replace it with minVersion: 'TLSv1.2' so TLS 1.2 and 1.3 are negotiated.",
+      offset: m.index,
+      match: m[0],
+      fix: codemod("js.tls-min-version"),
+      asset: ASSET.tls(m[2].replace("TLSv", "").replace("_", "."))
+    });
+  }
+  for (const m of all(/\brejectUnauthorized\s*:\s*false\b|\.rejectUnauthorized\s*=\s*false\b|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0/, code2)) {
+    out.push({
+      ruleId: "js.tls-no-verify",
+      category: "tls",
+      tier: "broken",
+      severity: "high",
+      title: "TLS certificate verification disabled",
+      detail: "With verification off, anyone on the network path can impersonate the server. Trust the right CA instead (the `ca` option) rather than disabling checks.",
+      offset: m.index,
+      match: m[0],
+      fix: issue("Turning verification back on can break connections to internal services with private CAs; the right CA bundle has to be supplied."),
+      asset: ASSET.certKey
+    });
+  }
+  for (const m of all(/\bciphers\s*:\s*(['"])([^'"]+)\1/, code2)) {
+    const f = weakSuiteFinding({ ruleId: "js.tls-weak-ciphers", offset: m.index, match: m[0], weak: weakCipherList(m[2]), cbcOnly: cbcOnlyList(m[2]), fix: codemod("js.tls-ciphers") });
+    if (f) out.push(f);
+  }
+  const pqRt = pqRuntime("js", facts, file.path);
+  for (const m of all(/(?:\becdhCurve\s*:|(?:\btls|\w*[tT]ls\w*|\brequire\s*\(\s*['"](?:node:)?tls['"]\s*\))\.DEFAULT_ECDH_CURVE\s*=(?!=))\s*(?:(['"])([^'"]+)\1|\[)/, code2)) {
+    let curves = m[2];
+    if (curves == null) {
+      const close = matchBracket(code2, m.index + m[0].length - 1, "js");
+      if (close < 0 || !/^\s*\.join\s*\(\s*['"]:['"]\s*\)/.test(code2.slice(close + 1))) continue;
+      curves = [...code2.slice(m.index + m[0].length, close).matchAll(/(['"])([^'"]+)\1/g)].map((q) => q[2]).join(":");
+    }
+    if (!curves || curves.trim().toLowerCase() === "auto" || /mlkem/i.test(curves)) continue;
+    if (/^[ \t]*(?:tls\.)?createSecureContext\s*\(\s*\{[^}]*$/m.test(code2.slice(code2.lastIndexOf("\n", m.index) + 1, m.index + 1)) && !/=\s*(?:tls\.)?createSecureContext/.test(code2.slice(code2.lastIndexOf("\n", m.index) + 1, m.index))) continue;
+    const group = opensslPqGroupFor(curves);
+    out.push({
+      ruleId: "js.tls-no-hybrid-pq",
+      category: "pq-key-exchange",
+      tier: "quantum",
+      severity: "medium",
+      title: `TLS key exchange excludes ${group}`,
+      detail: `The curve list is pinned to "${curves}", which rules out the hybrid post-quantum group${group === "X25519MLKEM768" ? "" : " (the list holds only NIST curves, so the NIST hybrid, P-256 + ML-KEM-768, is the one to add)"}. Traffic recorded today can be decrypted once a large quantum computer exists ("harvest now, decrypt later").`,
+      offset: m.index,
+      match: m[0],
+      fix: pqRt.ok ? codemod("js.tls-hybrid-pq") : issue(pqRuntimeReason(pqRt, `put ${group} first in the list ("${group}:${curves}").`, group)),
+      asset: ASSET.tlsGroups,
+      data: { curves, pqGroup: group }
+    });
+  }
+  for (const m of all(/\b(?:tls|https|http2)\.(?:createServer|createSecureServer)\s*\(/, code2)) {
+    if (/\becdhCurve\s*:|DEFAULT_ECDH_CURVE\s*=/.test(code2)) continue;
+    if (pqRt.ok) continue;
+    const declared = pqRt.declared;
+    out.push({
+      ruleId: "js.runtime-no-pq",
+      category: "pq-key-exchange",
+      tier: "quantum",
+      severity: declared == null ? "info" : "medium",
+      title: declared == null ? "Node version not declared for post-quantum TLS" : "Declared Node version cannot negotiate X25519MLKEM768",
+      detail: `This TLS server uses OpenSSL's default groups, which include X25519MLKEM768 from OpenSSL 3.5 (bundled in Node.js 24.5+ and 22.20+). ${declared ? `In this repo ${declared}.` : "This repo does not declare a Node version."}`,
+      offset: m.index,
+      match: m[0],
+      fix: issue(`Runtime upgrade, not a code change: declare ${pqRt.need.split(";")[0]} and hybrid key exchange turns on by default.`),
+      asset: ASSET.tlsGroups
+    });
+  }
+  for (const m of all(/\bgenerateKeyPair(?:Sync)?\s*\(\s*(['"])(rsa|rsa-pss|ec|dsa|dh|ed25519|ed448|x25519|x448)\1/, code2)) {
+    const kind = m[2];
+    const open2 = code2.indexOf("(", m.index);
+    const close = matchBracket(code2, open2, "js");
+    const call = close > 0 ? code2.slice(open2, close) : "";
+    const bits = Number(call.match(/modulusLength\s*:\s*(\d+)/)?.[1] ?? 0);
+    if (kind.startsWith("rsa") && bits && bits < 2048) {
+      out.push({
+        ruleId: "js.rsa-small-key",
+        category: "rsa-key-size",
+        tier: "broken",
+        severity: "high",
+        title: `RSA key generated with ${bits} bits`,
+        detail: `RSA keys under 2048 bits are below every current standard; ${bits}-bit keys are within reach of well-funded attackers. New keys should be 3072 bits (NIST's 128-bit security level).`,
+        offset: m.index,
+        match: m[0] + bits,
+        fix: codemod("js.rsa-key-size"),
+        asset: ASSET.rsa(bits),
+        data: { bits }
+      });
+    }
+    const asset = kind.startsWith("rsa") ? ASSET.rsa(bits || void 0) : kind === "ec" ? ASSET.ecdsa : kind === "dsa" ? ASSET.dsa : kind === "dh" ? ASSET.dh : kind.startsWith("ed") ? ASSET.eddsa : ASSET.x25519;
+    out.push(inventory("js.asymmetric-keygen", m.index, m[0], asset, `${asset.name} key generation`));
+  }
+  const inv = [
+    [/\bcreateSign\s*\(/, { ...ASSET.rsa(), name: "RSA/ECDSA signature" }, "Digital signature (createSign)"],
+    [/\bcreateVerify\s*\(/, { ...ASSET.rsa(), name: "RSA/ECDSA signature" }, "Signature verification (createVerify)"],
+    [/\bcrypto\.(?:sign|verify)\s*\(/, { ...ASSET.rsa(), name: "RSA/ECDSA signature" }, "Digital signature (crypto.sign/verify)"],
+    [/\bcrypto\.diffieHellman\s*\(/, ASSET.ecdh, "ECDH/X25519 key agreement (crypto.diffieHellman)"],
+    [/\bname\s*:\s*['"](?:ECDSA|RSASSA-PKCS1-v1_5|RSA-PSS|Ed25519)['"]/, { ...ASSET.rsa(), name: "RSA/ECDSA signature" }, "Web Crypto signature key"],
+    [/\bname\s*:\s*['"](?:ECDH|X25519)['"]/, ASSET.ecdh, "Web Crypto ECDH key agreement"],
+    [/\bname\s*:\s*['"]RSA-OAEP['"]/, ASSET.rsa(), "Web Crypto RSA-OAEP encryption"],
+    [/\bcreateECDH\s*\(/, ASSET.ecdh, "ECDH key agreement"],
+    [/\b(?:publicEncrypt|privateDecrypt)\s*\(/, ASSET.rsa(), "RSA encryption"],
+    [/\bcreateDiffieHellman(?:Group)?\s*\(/, ASSET.dh, "Diffie-Hellman key agreement"],
+    [/\bnew\s+NodeRSA\b/, ASSET.rsa(), "RSA via node-rsa"]
+  ];
+  for (const [re, asset, title] of inv) for (const m of all(re, code2)) out.push(inventory("js.asymmetric", m.index, m[0], asset, title));
+  for (const m of all(/\balgorithm\s*:\s*(['"])((?:RS|ES|PS)\d{3}|EdDSA)\1/, code2)) out.push(inventory("js.jwt-asymmetric", m.index, m[0], ASSET.jwtAsym(m[2]), `JWT signed with ${m[2]}`));
+  for (const m of all(/\balgorithms?\s*:\s*(?:\[[^\]]*(['"])none\1[^\]]*\]|(['"])none\2)/i, code2)) {
+    out.push({
+      ruleId: "js.jwt-alg-none",
+      category: "jwt",
+      tier: "broken",
+      severity: "critical",
+      title: "JWT accepts alg none",
+      detail: "Allowing the none algorithm lets anyone forge a token by removing the signature. Remove it from the accepted list.",
+      offset: m.index,
+      match: m[0],
+      fix: codemod("js.jwt-pin"),
+      asset: ASSET.jwtNone
+    });
+  }
+  const jwt = jwtBindings(code2);
+  const calls = [...jwt.ns.map((n) => `${n}\\.verify`), ...jwt.verify].map((s) => s.replace(/\$/g, "\\$"));
+  if (calls.length) {
+    for (const m of all(new RegExp(`(?:^|[^\\w$.])(${calls.join("|")})\\s*\\(`), code2)) {
+      const open2 = m.index + m[0].length - 1;
+      const close = matchBracket(code2, open2, "js");
+      if (close < 0) continue;
+      const args = splitArgs(code2, open2, close, "js");
+      if (args.length < 2) continue;
+      const third = args[2] ? code2.slice(args[2][0], args[2][1]).trim() : "";
+      let mode = null;
+      if (!third) mode = "append";
+      else if (third.startsWith("{")) mode = /\balgorithms\s*:|[{,]\s*algorithms\s*[,}]|\.\.\./.test(third) ? null : "object";
+      else if (/^(async\s+)?function\b|^(async\s*)?(\([^)]*\)|[\w$]+)\s*(:\s*[^=]+)?=>/.test(third) || /^(cb|callback|done|next)$/.test(third)) mode = "before-callback";
+      if (!mode) continue;
+      const secretExpr = code2.slice(args[1][0], args[1][1]);
+      const asymmetricKey = /public|pem|cert|jwks|getKey|key_?set/i.test(secretExpr);
+      const alg = singleJwtAlg(facts, "js") ?? (facts.jwtAlgs.js.length === 0 && !asymmetricKey ? "HS256" : null);
+      const at = m.index + m[0].indexOf(m[1]);
+      out.push({
+        ruleId: "js.jwt-unpinned",
+        category: "jwt",
+        tier: "exposed",
+        severity: "high",
+        title: "JWT verified without pinning the algorithm",
+        detail: "jwt.verify without an `algorithms` list trusts the algorithm named in the token header. That is the root of algorithm-confusion attacks (a public key reused as an HMAC secret). Pin the one algorithm the app signs with.",
+        offset: at,
+        match: code2.slice(at, close + 1).replace(/\s+/g, " ").slice(0, 120),
+        fix: alg ? codemod("js.jwt-pin") : issue("Could not tell which single algorithm the app signs with."),
+        asset: alg ? ASSET.jwtHmac(alg) : void 0,
+        data: { mode, alg: alg ?? "", open: open2, close, thirdStart: args[2]?.[0] ?? -1 }
+      });
+    }
+  }
+  const signCalls = [...jwt.ns.map((n) => `${n}\\.(?:sign|verify)`), ...jwt.sign, ...jwt.verify].map((s) => s.replace(/\$/g, "\\$"));
+  if (signCalls.length) {
+    const reported = /* @__PURE__ */ new Set();
+    for (const m of all(new RegExp(`(?:^|[^\\w$.])(?:${signCalls.join("|")})\\s*\\(`), code2)) {
+      const open2 = m.index + m[0].length - 1;
+      const close = matchBracket(code2, open2, "js");
+      if (close < 0) continue;
+      const args = splitArgs(code2, open2, close, "js");
+      if (args.length < 2) continue;
+      const secret = resolveString(code2, src2, code2.slice(args[1][0], args[1][1]));
+      if (!secret || secret.value.length >= 32 || /BEGIN [A-Z ]*KEY/.test(secret.value)) continue;
+      const at = secret.offset >= 0 ? secret.offset : args[1][0];
+      if (reported.has(at)) continue;
+      reported.add(at);
+      out.push({
+        ruleId: "js.jwt-weak-secret",
+        category: "jwt",
+        tier: "exposed",
+        severity: "high",
+        title: "JWT HMAC secret is short and hardcoded",
+        detail: `The HMAC secret is ${secret.value.length} characters and lives in source code. Short secrets can be brute-forced offline from any captured token, and a secret in git is shared with everyone who can read the repo. Use 32+ random bytes from a secret store.`,
+        offset: at,
+        match: `jwt-secret:${at}`,
+        fix: issue("The secret has to be rotated and moved to a secret store; that cannot be done in a pull request."),
+        asset: ASSET.jwtHmac(),
+        data: { maskAll: true }
+      });
+    }
+  }
+  return out;
+  function inventory(ruleId, offset, match, asset, title) {
+    return {
+      ruleId,
+      category: "pq-inventory",
+      tier: "quantum",
+      severity: "low",
+      title,
+      detail: "RSA and elliptic-curve cryptography will be broken by a large quantum computer. Inventory item: there is no drop-in replacement in Node yet, so plan the move to ML-KEM and ML-DSA, starting with whatever protects long-lived data.",
+      offset,
+      match,
+      fix: none,
+      asset
+    };
+  }
+}
+var lineTextAt;
+var init_js = __esm({
+  "src/engine/rules/js.ts"() {
+    "use strict";
+    init_pq();
+    init_assets();
+    init_context();
+    init_facts();
+    init_source();
+    init_util();
+    lineTextAt = (src2, off) => lineText(src2, lineOf(src2, off));
+  }
+});
+
+// src/engine/rules/python.ts
+function hashlibImports(code2) {
+  const out = /* @__PURE__ */ new Map();
+  for (const m of all(/^[ \t]*from\s+hashlib\s+import\s+\(?([^)\n]+)\)?/m, code2)) {
+    for (const part of m[1].split(",")) {
+      const [orig, alias] = part.trim().split(/\s+as\s+/);
+      if (orig === "md5" || orig === "sha1") out.set(alias || orig, orig);
+    }
+  }
+  return out;
+}
+function pythonRules(ctx) {
+  const { file, facts } = ctx;
+  const code2 = blankDocstrings(ctx.code);
+  const out = [];
+  const src2 = file.content;
+  const around = (off, b = 6, a = 6) => window(src2, lineOf(src2, off), b, a);
+  const bare = hashlibImports(code2);
+  const names = [...bare.keys()].join("|");
+  const sites = [];
+  for (const m of all(/\bhashlib\.(md5|sha1)\b|\bhashlib\.new\s*\(\s*(['"])(md5|sha1)\2|digestmod\s*=\s*(['"])(md5|sha1)\4/, code2)) {
+    const alg = (m[1] ?? m[3] ?? m[5]).toLowerCase();
+    const rest = code2.slice(m.index + m[0].length);
+    const kind = m[1] ? /^\s*\(/.test(rest) ? "call" : /^\s*[,)]/.test(rest) && /[(,]\s*$/.test(code2.slice(0, m.index)) ? "arg" : "ref" : "named";
+    sites.push({ offset: m.index, match: m[0], alg, kind });
+  }
+  if (names) {
+    for (const m of all(new RegExp(`(?<![\\w.])(${names})\\s*\\(`), code2)) sites.push({ offset: m.index, match: m[0], alg: bare.get(m[1]), kind: "call" });
+    for (const m of all(new RegExp(`[(,]\\s*(${names})\\s*(?=[,)])`), code2)) {
+      if (/^[ \t]*(from|import)\s/.test(src2.split("\n")[lineOf(src2, m.index) - 1] ?? "")) continue;
+      sites.push({ offset: m.index + m[0].indexOf(m[1]), match: m[1], alg: bare.get(m[1]), kind: "arg" });
+    }
+  }
+  sites.sort((a, b) => a.offset - b.offset);
+  for (const { offset, match, alg, kind } of sites) {
+    const line = src2.split("\n")[lineOf(src2, offset) - 1] ?? "";
+    if (/usedforsecurity["']?\s*[:=]\s*False/.test(line)) continue;
+    if (kind === "call" && /^[\w.]*\(\s*\)\s*\.(digest_size|block_size|name)\b/.test(code2.slice(offset))) continue;
+    const isHmac = /\bhmac\.(new|digest)\s*\(|\bHMAC\s*\(|digestmod|pbkdf2_hmac/.test(line);
+    const asset = isHmac ? alg === "md5" ? ASSET.hmacMd5 : ASSET.hmacSha1 : alg === "md5" ? ASSET.md5 : ASSET.sha1;
+    const base = { category: "weak-hash", offset, match, asset, data: { alg, hmac: isHmac } };
+    if (kind === "ref" && !isHmac) {
+      out.push({ ...base, ruleId: "py.weak-hash.reference", tier: "exposed", severity: "info", title: `${alg.toUpperCase()} available by name`, detail: "The hash function is stored or listed here, not called. It runs only where something selects it, usually by a protocol or caller choice.", fix: none });
+      continue;
+    }
+    const site = hashSite(ctx, offset, alg);
+    const use = hashUse(around(offset), site);
+    if (use === "non-security") {
+      out.push({ ...base, ruleId: "py.weak-hash.non-security", tier: "exposed", severity: "info", title: `${alg.toUpperCase()} used for a non-security purpose`, detail: "Fine for checksums and cache keys. Pass usedforsecurity=False to make the intent explicit.", fix: none });
+      continue;
+    }
+    const rewritable = /^(hashlib|digestmod)/.test(match);
+    if (isHmac) {
+      out.push({
+        ...base,
+        ruleId: "py.weak-hmac",
+        tier: "exposed",
+        severity: "medium",
+        title: `HMAC-${alg.toUpperCase()} signature`,
+        detail: `HMAC with ${alg.toUpperCase()} is deprecated by NIST and fails most compliance reviews. HMAC-SHA256 is the drop-in replacement when this code both creates and checks the signature.`,
+        fix: use === "integrity-external" || fixedByOthers(site) ? issue(FIXED_BY_OTHERS) : rewritable ? codemod("py.hash-upgrade") : issue("The digest is passed by name from an import; change the import and every caller together.")
+      });
+      continue;
+    }
+    out.push({
+      ...base,
+      ruleId: use === "password" ? "py.weak-hash.password" : "py.weak-hash",
+      tier: "broken",
+      severity: use === "password" ? "critical" : use === "security" ? "high" : "medium",
+      title: use === "password" ? `Passwords hashed with ${alg.toUpperCase()}` : `${alg.toUpperCase()} used for security`,
+      detail: use === "password" ? `${alg.toUpperCase()} is fast, so stolen password hashes can be cracked at billions of guesses per second. Use hashlib.scrypt or argon2-cffi with a per-user salt, and rehash on next login.` : `${alg.toUpperCase()} has practical collision attacks. Anything that relies on it to be unforgeable can be attacked today.`,
+      fix: use === "password" ? issue(PASSWORD_MIGRATION) : use === "integrity-external" ? issue(FIXED_BY_OTHERS) : use === "security" && rewritable ? codemod("py.hash-upgrade") : issue("Could not tell what this hash protects. If the digest is stored, changing it needs a migration.")
+    });
+  }
+  for (const m of all(/[[(]\s*(?:(['"])[A-Z0-9@=]+(?:[-_][A-Z0-9]+)+\1\s*,\s*){2,}/, code2)) {
+    const close = matchBracket(code2, m.index, "python");
+    if (close < 0) continue;
+    for (const item of all(/(['"])([A-Z0-9]+(?:-[A-Z0-9]+)+)\1/, code2.slice(m.index, close))) {
+      const f = weakSuiteFinding({ ruleId: "py.tls-weak-ciphers", offset: m.index + item.index, match: item[0], weak: weakCipherList(item[2]), cbcOnly: [], fix: issue("The list may exist for compatibility with old peers; drop the suite once those peers are gone."), what: "This cipher list entry" });
+      if (f) out.push({ ...f, title: `Weak TLS cipher suite ${item[2]} in a cipher list` });
+    }
+  }
+  if (/^\s*(import\s+random\b|from\s+random\s+import)/m.test(code2)) {
+    const systemRandom = /(?<![\w.])random\s*=\s*(?:\w+\.)?SystemRandom\s*\(/.test(code2);
+    for (const m of all(/(?<![\w.])random\.(choice|choices|randint|randrange|random|getrandbits|sample|uniform|shuffle)\s*\(/, code2)) {
+      if (systemRandom) continue;
+      if (!isTokenContext(tokenNear(ctx, m.index), file.path)) continue;
+      const fn = m[1];
+      const open2 = m.index + m[0].length - 1;
+      const close = matchBracket(code2, open2, "python");
+      const args = close > 0 ? splitArgs(code2, open2, close, "python").map(([a, b]) => code2.slice(a, b).trim()) : [];
+      const fixable = fn === "choice" || fn === "getrandbits" || fn === "randint" && args.length === 2 && args.every((a) => /^\d+$/.test(a)) || fn === "randrange" && args.length === 1 || fn === "choices" && args.length === 2 && /^k\s*=/.test(args[1]);
+      out.push({
+        ruleId: "py.random-secret",
+        category: "randomness",
+        tier: "exposed",
+        severity: "high",
+        title: `random.${fn} used for a token or secret`,
+        detail: "The random module is a Mersenne Twister: 624 observed outputs reveal its state and every future value. The secrets module uses the operating system's secure generator.",
+        offset: m.index,
+        match: m[0],
+        fix: fixable ? codemod("py.secure-random") : issue("No exact secrets-module equivalent for this call; it needs a manual rewrite."),
+        asset: ASSET.prng,
+        data: { fn }
+      });
+    }
+  }
+  for (const m of all(/\bssl\.PROTOCOL_(SSLv2|SSLv3|TLSv1|TLSv1_1)\b/, code2)) {
+    out.push({
+      ruleId: "py.tls-legacy-protocol",
+      category: "tls",
+      tier: "broken",
+      severity: "high",
+      title: `TLS context pinned to ${m[1].replace("_", ".")}`,
+      detail: "The context only speaks a deprecated protocol version (RFC 8996). Use PROTOCOL_TLS_SERVER or PROTOCOL_TLS_CLIENT with minimum_version = TLSv1_2.",
+      offset: m.index,
+      match: m[0],
+      fix: /load_cert_chain|server_side\s*=\s*True/.test(code2) ? codemod("py.tls-min-version") : issue("Client contexts also turn on hostname checking when upgraded, which needs a human to confirm."),
+      asset: ASSET.tls(m[1].replace("TLSv", "").replace("_", ".")),
+      data: { proto: m[1] }
+    });
+  }
+  for (const m of all(/\bminimum_version\s*=\s*ssl\.TLSVersion\.(SSLv3|TLSv1|TLSv1_1|MINIMUM_SUPPORTED)\b/, code2)) {
+    out.push({
+      ruleId: "py.tls-min-version",
+      category: "tls",
+      tier: "broken",
+      severity: "high",
+      title: `TLS minimum version set to ${m[1]}`,
+      detail: "TLS 1.0 and 1.1 are deprecated (RFC 8996) and disallowed by NIST SP 800-52r2. Set the minimum to TLSv1_2.",
+      offset: m.index,
+      match: m[0],
+      fix: codemod("py.tls-min-version"),
+      asset: ASSET.tls(m[1])
+    });
+  }
+  for (const m of all(/\bverify\s*=\s*False\b|\bssl\._create_unverified_context\b|\bcheck_hostname\s*=\s*False\b|\bssl\.CERT_NONE\b/, code2)) {
+    out.push({
+      ruleId: "py.tls-no-verify",
+      category: "tls",
+      tier: "broken",
+      severity: "high",
+      title: "TLS certificate verification disabled",
+      detail: "Without verification anyone on the network path can impersonate the server. Point verify/cafile at the right CA instead.",
+      offset: m.index,
+      match: m[0],
+      fix: issue("Re-enabling verification needs the right CA bundle for this service."),
+      asset: ASSET.certKey
+    });
+  }
+  for (const m of all(/\.set_ciphers\s*\(\s*(['"])([^'"]+)\1/, code2)) {
+    const f = weakSuiteFinding({ ruleId: "py.tls-weak-ciphers", offset: m.index, match: m[0], weak: weakCipherList(m[2]), cbcOnly: cbcOnlyList(m[2]), fix: codemod("py.tls-ciphers"), what: "set_ciphers" });
+    if (f) out.push(f);
+  }
+  for (const m of all(/^[ \t]*\w+(?:\.\w+)*\.set_ecdh_curve\s*\(\s*(['"])([^'"]+)\1\s*\)[ \t]*$/m, code2)) {
+    if (m[2].toUpperCase().includes("MLKEM")) continue;
+    out.push({
+      ruleId: "py.tls-no-hybrid-pq",
+      category: "pq-key-exchange",
+      tier: "quantum",
+      severity: "medium",
+      title: `TLS key exchange pinned to ${m[2]}`,
+      detail: "set_ecdh_curve pins one classical curve and rules out X25519MLKEM768. Removing the call lets OpenSSL pick its default groups, which include the hybrid post-quantum group on OpenSSL 3.5 and later and stay classical (but safe) on older builds.",
+      offset: m.index,
+      match: m[0].trim(),
+      fix: issue("Python's ssl module sets one curve with set_ecdh_curve and cannot list groups, so there is no way to add X25519MLKEM768 while keeping this curve. Removing the call lets OpenSSL's defaults apply (X25519MLKEM768 first on OpenSSL 3.5+, classical curves after it); do that by hand once you have checked the curve was not pinned for a compliance profile."),
+      asset: ASSET.tlsGroups
+    });
+  }
+  for (const m of all(/\bssl\.wrap_socket\s*\(/, code2)) {
+    out.push({ ruleId: "py.ssl-wrap-socket", category: "tls", tier: "exposed", severity: "medium", title: "ssl.wrap_socket (removed in Python 3.12)", detail: "wrap_socket skips hostname checks and was removed in Python 3.12. Use SSLContext.wrap_socket.", offset: m.index, match: m[0], fix: issue("Needs an SSLContext chosen for client or server use.") });
+  }
+  for (const m of all(/\b(DES|DES3|ARC4|ARC2|Blowfish|CAST)\.new\s*\(|\balgorithms\.(TripleDES|ARC4|Blowfish|IDEA|CAST5|SEED)\b/, code2)) {
+    const name = m[1] ?? m[2];
+    const asset = /ARC4/.test(name) ? ASSET.rc4 : /DES3|TripleDES/.test(name) ? ASSET.tdes : /Blowfish/.test(name) ? ASSET.blowfish : ASSET.des;
+    out.push({ ruleId: "py.legacy-cipher", category: "weak-cipher", tier: "broken", severity: "high", title: `${name} encryption`, detail: `${name} is a retired cipher with practical attacks. Use AES-256-GCM (cryptography's AESGCM).`, offset: m.index, match: m[0], fix: issue("Changing the cipher changes the ciphertext format; stored data needs a migration plan."), asset });
+  }
+  for (const m of all(/\bAES\.MODE_ECB\b|\bmodes\.ECB\s*\(/, code2)) {
+    out.push({ ruleId: "py.aes-ecb", category: "weak-cipher", tier: "broken", severity: "high", title: "AES in ECB mode", detail: "ECB leaks patterns in the plaintext and detects no tampering. Use AESGCM with a random 12-byte nonce.", offset: m.index, match: m[0], fix: issue("Changing the mode changes the ciphertext format; stored data needs a migration plan."), asset: ASSET.aesEcb(256) });
+  }
+  for (const m of all(/\brsa\.generate_private_key\s*\(|\bRSA\.generate\s*\(|\brsa\.newkeys\s*\(/, code2)) {
+    const open2 = m.index + m[0].length - 1;
+    const close = matchBracket(code2, open2, "python");
+    const call = close > 0 ? code2.slice(open2, close + 1) : "";
+    const bits = Number(call.match(/key_size\s*=\s*(\d+)/)?.[1] ?? call.match(/^\(\s*(\d+)/)?.[1] ?? 0);
+    if (bits && bits < 2048) {
+      out.push({ ruleId: "py.rsa-small-key", category: "rsa-key-size", tier: "broken", severity: "high", title: `RSA key generated with ${bits} bits`, detail: `RSA keys under 2048 bits are below every current standard. New keys should be 3072 bits.`, offset: m.index, match: m[0] + bits, fix: codemod("py.rsa-key-size"), asset: ASSET.rsa(bits), data: { bits } });
+    }
+    out.push(inventory("py.asymmetric-keygen", m.index, m[0], ASSET.rsa(bits || void 0), "RSA key generation"));
+  }
+  const inv = [
+    [/\bec\.generate_private_key\s*\(/, ASSET.ecdsa, "Elliptic-curve key generation"],
+    [/\bec\.ECDH\s*\(|\bX25519PrivateKey\.generate\s*\(/, ASSET.ecdh, "ECDH key agreement"],
+    [/\bpadding\.OAEP\s*\(/, ASSET.rsa(), "RSA encryption (OAEP)"],
+    [/\bpadding\.PSS\s*\(/, ASSET.rsa(), "RSA-PSS signature"],
+    [/\bpadding\.PKCS1v15\s*\(/, ASSET.rsa(), "RSA PKCS#1 v1.5 (encryption or signature)"],
+    [/\bec\.ECDSA\s*\(/, ASSET.ecdsa, "ECDSA signature"],
+    [/\bdh\.generate_parameters\s*\(/, ASSET.dh, "Diffie-Hellman key agreement"],
+    [/\bEd25519PrivateKey\.generate\s*\(/, ASSET.eddsa, "Ed25519 signing key"],
+    [/\bdsa\.generate_private_key\s*\(/, ASSET.dsa, "DSA key generation"]
+  ];
+  for (const [re, asset, title] of inv) for (const m of all(re, code2)) out.push(inventory("py.asymmetric", m.index, m[0], asset, title));
+  const jwtModule = pyJwtBinding(code2);
+  if (jwtModule === "authlib") {
+    for (const m of all(/\bjwt\.decode\s*\(/, code2)) {
+      out.push({ ruleId: "py.authlib-jwt-unpinned", category: "jwt", tier: "exposed", severity: "medium", title: "authlib JWT decoded with every registered algorithm allowed", detail: "authlib.jose's module-level `jwt` accepts any algorithm authlib supports, so the token header picks the algorithm. Restrict it to the algorithms the issuer signs with.", offset: m.index, match: m[0], fix: issue("authlib's jwt.decode has no algorithms argument. Decode with an instance restricted to the issuer's algorithms, for example `JsonWebToken([\"RS256\"]).decode(token, key_set, ...)`, after checking which algorithms the issuer's JWKS uses."), asset: ASSET.jwtNone });
+    }
+  }
+  if (jwtModule === "pyjwt") {
+    for (const m of all(/\bjwt\.decode\s*\(/, code2)) {
+      const open2 = m.index + m[0].length - 1;
+      const close = matchBracket(code2, open2, "python");
+      if (close < 0) continue;
+      const call = code2.slice(open2, close + 1);
+      if (/verify_signature['"]\s*:\s*False|\bverify\s*=\s*False/.test(call)) {
+        out.push({ ruleId: "py.jwt-no-verify", category: "jwt", tier: "broken", severity: "critical", title: "JWT decoded without verifying the signature", detail: "With signature verification off, any token is accepted. Anyone can log in as anyone.", offset: m.index, match: m[0], fix: issue("Turning verification on needs the right key; if this is intentional (reading claims before verifying), move it out of the auth path."), asset: ASSET.jwtNone });
+        continue;
+      }
+      const algs = call.match(/algorithms\s*=\s*\[([^\]]*)\]/);
+      if (algs && /['"]none['"]/i.test(algs[1])) {
+        out.push({ ruleId: "py.jwt-alg-none", category: "jwt", tier: "broken", severity: "critical", title: "JWT accepts alg none", detail: "Allowing none lets anyone forge a token by removing the signature.", offset: m.index, match: m[0], fix: codemod("py.jwt-pin"), asset: ASSET.jwtNone });
+        continue;
+      }
+      if (!algs && !/algorithms\s*=/.test(call)) {
+        const alg = singleJwtAlg(facts, "python") ?? (facts.jwtAlgs.python.length === 0 ? "HS256" : null);
+        out.push({ ruleId: "py.jwt-unpinned", category: "jwt", tier: "exposed", severity: "high", title: "JWT decoded without an algorithms list", detail: "PyJWT 2 refuses to decode without `algorithms`, and PyJWT 1 trusts the token header. Pin the algorithm the app signs with.", offset: m.index, match: m[0], fix: alg ? codemod("py.jwt-pin") : issue("Could not tell which single algorithm the app signs with."), asset: alg ? ASSET.jwtHmac(alg) : void 0, data: { alg: alg ?? "" } });
+      }
+    }
+    for (const m of all(/\bjwt\.encode\s*\(/, code2)) {
+      const open2 = m.index + m[0].length - 1;
+      const close = matchBracket(code2, open2, "python");
+      if (close < 0) continue;
+      const args = splitArgs(code2, open2, close, "python");
+      if (args.length < 2) continue;
+      const expr = code2.slice(args[1][0], args[1][1]).trim();
+      const lit2 = expr.match(/^(['"])(.*)\1$/);
+      const id = expr.match(/^[A-Za-z_]\w*$/);
+      const decl = id ? new RegExp(`^\\s*${id[0]}\\s*=\\s*(?:os\\.environ\\.get\\([^,]+,\\s*)?(['"])(.*?)\\1`, "m").exec(code2) : null;
+      const value = lit2?.[2] ?? decl?.[2];
+      if (value == null || value.length >= 32) continue;
+      const at = decl ? decl.index : args[1][0];
+      out.push({ ruleId: "py.jwt-weak-secret", category: "jwt", tier: "exposed", severity: "high", title: "JWT HMAC secret is short and hardcoded", detail: `The secret is ${value.length} characters and lives in source code. Use 32+ random bytes from a secret store.`, offset: at, match: `jwt-secret:${at}`, fix: issue("The secret has to be rotated and moved to a secret store."), asset: ASSET.jwtHmac(), data: { maskAll: true } });
+    }
+  }
+  return out;
+  function inventory(ruleId, offset, match, asset, title) {
+    return { ruleId, category: "pq-inventory", tier: "quantum", severity: "low", title, detail: "RSA and elliptic-curve cryptography will be broken by a large quantum computer. Inventory item: plan the move to ML-KEM and ML-DSA, starting with whatever protects long-lived data.", offset, match, fix: none, asset };
+  }
+}
+function pyJwtBinding(code2) {
+  let binding = null;
+  let pyjwtFrom = false;
+  const re = /^[ \t]*(?:import[ \t]+([^\n#]+)|from[ \t]+([\w.]+)[ \t]+import[ \t]+(\([^)]*\)|[^\n#]+))|^jwt[ \t]*=[^=]/gm;
+  for (const m of code2.matchAll(re)) {
+    if (m[1] != null) {
+      for (const item of m[1].split(",").map((x) => x.trim())) {
+        const [name, alias] = item.split(/\s+as\s+/);
+        if (alias?.trim() === "jwt") binding = name.trim() === "jwt" ? "pyjwt" : "other";
+        else if (!alias && name === "jwt") binding = "pyjwt";
+      }
+    } else if (m[2] != null) {
+      const mod = m[2];
+      if (mod === "jwt") pyjwtFrom = true;
+      for (const item of m[3].replace(/[()\\]/g, "").split(",").map((x) => x.trim()).filter(Boolean)) {
+        const [name, alias] = item.split(/\s+as\s+/);
+        if ((alias?.trim() ?? name.trim()) !== "jwt") continue;
+        binding = /^authlib(\.|$)/.test(mod) ? "authlib" : mod === "jwt" ? "pyjwt" : "other";
+      }
+    } else binding = "other";
+  }
+  return binding ?? (pyjwtFrom ? "pyjwt" : null);
+}
+var init_python = __esm({
+  "src/engine/rules/python.ts"() {
+    "use strict";
+    init_assets();
+    init_context();
+    init_facts();
+    init_source();
+    init_util();
+  }
+});
+
 // src/engine/scan.ts
+import { posix as posix4 } from "node:path";
 function riskScore(tier, severity, contexts) {
   if (severity === "info") return 0;
   const ctx = contexts.reduce((s, c) => s + CONTEXT_ADD[c], 0);
   return Math.min(100, TIER_BASE[tier] + SEVERITY_ADD[severity] + ctx);
 }
 function toFinding(file, raw) {
+  return withPqPath(buildFinding(file, raw));
+}
+function buildFinding(file, raw) {
   const line = lineOf(file.content, raw.offset);
   const text = lineText(file.content, line);
   const contexts = file.language === "lockfile" ? [] : dataContexts(file.path, window(file.content, line, 10, 10));
@@ -16966,6 +17946,18 @@ function toFinding(file, raw) {
     data: raw.data
   };
 }
+function compatComment(content, code2, offset) {
+  const end = content.indexOf("\n", offset);
+  let start = content.lastIndexOf("\n", offset - 1) + 1;
+  for (let n = 0; n < 15 && start > 0; n++) start = content.lastIndexOf("\n", start - 2) + 1;
+  const stop = end < 0 ? content.length : end;
+  let text = "";
+  for (let i = start; i < stop; i++) text += content[i] !== code2[i] ? content[i] : content[i] === "\n" ? "\n" : " ";
+  const m = text.match(COMPAT_COMMENT);
+  if (!m) return null;
+  const line = text.split("\n").find((l) => COMPAT_COMMENT.test(l)) ?? m[0];
+  return line.replace(/^[\s/#*]+/, "").replace(/\s+/g, " ").trim().slice(0, 160);
+}
 function scanFile(file, facts) {
   const ctx = { file, code: stripComments(file.content, file.language), facts };
   const seen = /* @__PURE__ */ new Set();
@@ -16982,7 +17974,12 @@ function scanFile(file, facts) {
       detail: "Kept on purpose so data written before a Keytate Fix migration can still be read or verified. New data does not use it. Delete it once the migration note in the PR says the old data is gone.",
       fix: { kind: "none" }
     } : found;
-    const f = toFinding(file, raw);
+    if (raw.category === "weak-hash" && /\.weak-hash\.non-security$/.test(raw.ruleId)) continue;
+    const compat = raw.category === "pq-key-exchange" && raw.fix.kind === "codemod" ? compatComment(file.content, ctx.code, raw.offset) : null;
+    const f = toFinding(
+      file,
+      compat ? { ...raw, fix: { kind: "issue", reason: `A comment by this pin describes it as a compatibility workaround ("${compat}"). Adding the hybrid group changes the handshake those peers see, so it is not changed automatically: test against them, then put ${String(raw.data?.pqGroup ?? "X25519MLKEM768")} first in the list and keep the rest.` } } : raw
+    );
     const key = `${raw.ruleId}:${raw.offset}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -17000,22 +17997,52 @@ function rankFindings(findings) {
 }
 async function scanRepo(root, opts = {}) {
   const walked = await walkRepo(root);
-  const facts = collectFacts(walked.files, walked.facts);
-  const findings = [];
+  const reason = /* @__PURE__ */ new Map();
+  for (const f of walked.files) {
+    const why = f.nonProduction ?? nonProductionContent(f);
+    if (why) reason.set(f.path, why);
+  }
+  const goModules = {};
+  for (const f of walked.facts) {
+    const mod = posix4.basename(f.path) === "go.mod" ? f.content.match(/^module\s+(\S+)/m)?.[1] : null;
+    if (mod) goModules[posix4.dirname(f.path) === "." ? "" : posix4.dirname(f.path)] = mod;
+  }
+  const publishedJsDirs = [];
+  const unpublishedJsDirs = [];
+  for (const f of walked.facts) {
+    if (posix4.basename(f.path) !== "package.json") continue;
+    const dir = posix4.dirname(f.path) === "." ? "" : posix4.dirname(f.path);
+    try {
+      const pkg = JSON.parse(f.content);
+      (!pkg.private && (pkg.main || pkg.exports || pkg.module || pkg.bin) ? publishedJsDirs : unpublishedJsDirs).push(dir);
+    } catch {
+      publishedJsDirs.push(dir);
+    }
+  }
+  const pythonLibrary = walked.facts.some((f) => /^(setup\.py|setup\.cfg|pyproject\.toml)$/.test(f.path) && (f.path !== "pyproject.toml" || /^\[(project|tool\.poetry)\]/m.test(f.content)));
+  const isPublic = (p) => publicApi(p, { publishedJsDirs, unpublishedJsDirs, pythonLibrary });
+  for (const [path, why] of testOnlyFiles(walked.files, new Set(reason.keys()), goModules, isPublic)) reason.set(path, why);
+  const production = walked.files.filter((f) => !reason.has(f.path));
+  const facts = collectFacts(production, walked.facts);
+  const all2 = [];
   for (const file of walked.files) {
     opts.onFile?.(file.path);
-    findings.push(...scanFile(file, facts));
+    all2.push(...scanFile(file, facts));
   }
+  const split = splitNonProduction(all2, walked.files, reason);
+  const scoped = splitScope(split.production);
   return {
-    findings: rankFindings(findings),
+    findings: rankFindings(scoped.findings),
+    advisory: rankFindings(scoped.advisory),
+    nonProduction: rankFindings(splitScope(split.nonProduction).findings),
     facts,
-    filesScanned: walked.scanned,
+    filesScanned: production.length,
     filesSkipped: walked.skipped,
-    touchedFiles: [...new Set(findings.map((f) => f.file))],
-    files: walked.files
+    touchedFiles: [...new Set(scoped.findings.map((f) => f.file))],
+    files: production
   };
 }
-var RULES, TIER_BASE, SEVERITY_ADD, CONTEXT_ADD;
+var RULES, TIER_BASE, SEVERITY_ADD, CONTEXT_ADD, COMPAT_COMMENT;
 var init_scan = __esm({
   "src/engine/scan.ts"() {
     "use strict";
@@ -17030,6 +18057,9 @@ var init_scan = __esm({
     init_js();
     init_python();
     init_functions();
+    init_pq();
+    init_production();
+    init_scope();
     init_source();
     init_types();
     RULES = {
@@ -17048,6 +18078,7 @@ var init_scan = __esm({
     TIER_BASE = { broken: 60, exposed: 40, quantum: 15 };
     SEVERITY_ADD = { critical: 30, high: 20, medium: 10, low: 4, info: 0 };
     CONTEXT_ADD = { auth: 10, payments: 12, pii: 8 };
+    COMPAT_COMMENT = /\b(?:incompatib\w*|compatibility (?:setting|issue|problem|fix|workaround)|bad[ _-]?ec[ _-]?point|ERR_SSL_\w+|handshake (?:fail\w*|error\w*|problem\w*|issue\w*)|(?:old(?:er)?|legacy) (?:servers?|peers?|nginx|setups?|stacks?)|middle-?box\w*|breaking change|work[- ]?around|(?:client|server) ?hello (?:is )?too (?:large|big))/i;
   }
 });
 
@@ -17201,12 +18232,13 @@ function semiOf(content) {
 function indentOf(text) {
   return text.match(/^[ \t]*/)?.[0] ?? "";
 }
-var ok, fail;
+var ok, fail, NOTE_PQ_COMPLIANCE;
 var init_types2 = __esm({
   "src/engine/fixes/types.ts"() {
     "use strict";
     ok = (content, changes, notes, extra = {}) => ({ ok: true, content, changes, notes, ...extra });
     fail = (error) => ({ ok: false, error });
+    NOTE_PQ_COMPLIANCE = "If the group list was pinned for a compliance profile that does not yet allow ML-KEM hybrids (for example a FIPS 140-2 or CNSA 1.0 configuration), close this PR and keep the issue open. The hybrid uses ML-KEM-768: it protects against harvest-now-decrypt-later but is not CNSA 2.0 compliant, which requires ML-KEM-1024.";
   }
 });
 
@@ -17217,48 +18249,77 @@ function lineEdit(fn, notes) {
     return r.changes.length ? ok(r.content, r.changes, notes) : fail("directive not found on the flagged lines");
   };
 }
+function pqEdit(lang, fn, groupOf = () => "X25519MLKEM768") {
+  return (file, findings, facts) => {
+    const group = groupOf(findings);
+    const rt = pqRuntime(lang, facts, file.path);
+    if (!rt.ok) return fail(`${group} needs ${rt.need}`);
+    const r = editLines(file, lines(findings), fn);
+    return r.changes.length ? ok(r.content, r.changes, [`The repo pins ${rt.declared}, which supports ${group}. It is offered first; every existing group stays, in order, for clients without post-quantum support.`, NOTE_PQ_COMPLIANCE]) : fail("directive not found on the flagged lines");
+  };
+}
 function caddyCiphers(file, findings) {
   const r = editLines(file, lines(findings), (t) => {
     const m = t.match(/^(\s*ciphers\s+)(.+)$/);
     if (!m) return t;
-    const kept = m[2].trim().split(/\s+/).filter((c) => !/_RC4_|_3DES_|_CBC_SHA$/.test(c));
+    const kept = m[2].trim().split(/\s+/).filter((c) => !/_RC4_|_3DES_|_CBC_/.test(c));
     return kept.length ? `${m[1]}${kept.join(" ")}` : `${indentOf(t)}# Keytate Fix: weak ciphers removed; Caddy's defaults apply. Was: ${t.trim()}`;
   });
   return r.changes.length ? ok(r.content, r.changes) : fail("ciphers directive not found");
 }
-function caddyHybridPq(file, findings, facts) {
-  const modern = facts.caddyVersion != null && !versionLt(facts.caddyVersion, "2.10");
-  const r = editLines(file, lines(findings), (t) => {
-    const m = t.match(/^(\s*curves\s+)(.+)$/);
-    if (!m) return t;
-    if (modern) return `${m[1]}x25519mlkem768 ${m[2].trim()}`;
-    return `${indentOf(t)}# Keytate Fix: curves removed so Caddy's defaults apply (X25519MLKEM768 from Caddy 2.10). Was: ${t.trim()}`;
-  });
-  return r.changes.length ? ok(r.content, r.changes, [modern ? `The caddy:${facts.caddyVersion} image supports x25519mlkem768, so it is listed first.` : "Caddy 2.10 and later include X25519MLKEM768 in their defaults.", NOTE_PQ]) : fail("curves directive not found");
+function caddyJsonHybridPq(file, findings, facts) {
+  const rt = pqRuntime("caddy", facts, file.path);
+  if (!rt.ok) return fail(`x25519mlkem768 needs ${rt.need}`);
+  const targets = new Set(lines(findings));
+  let content = file.content;
+  const changes = [];
+  for (const m of [...content.matchAll(/"curves"\s*:\s*\[([ \t]*\n?)([ \t]*)"/g)].reverse()) {
+    const line = content.slice(0, m.index).split("\n").length;
+    const close = content.indexOf("]", m.index);
+    if (!targets.has(line) || close < 0 || /mlkem/i.test(content.slice(m.index, close))) continue;
+    const at = m.index + m[0].length - 1;
+    const before = content.slice(m.index, close + 1);
+    const insert = m[1].includes("\n") ? `"x25519mlkem768",
+${m[2]}` : `"x25519mlkem768", `;
+    content = content.slice(0, at) + insert + content.slice(at);
+    changes.push({ file: file.path, line, before: before.replace(/\s+/g, " "), after: content.slice(m.index, content.indexOf("]", m.index) + 1).replace(/\s+/g, " ") });
+  }
+  if (!changes.length) return fail("no curves array on the flagged lines");
+  const parses = (src2) => {
+    try {
+      JSON.parse(src2);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (parses(file.content) && !parses(content)) return fail("the edited config is not valid JSON");
+  return ok(content, changes.reverse(), [`The repo pins ${rt.declared}, which supports x25519mlkem768. It is offered first; every existing curve stays, in order, for clients without post-quantum support.`, NOTE_PQ_COMPLIANCE]);
 }
-var lines, NOTE_TLS, NOTE_PQ, nginxProtocols, nginxCiphers, nginxHybridPq, apacheProtocols, apacheCiphers, removeLine, caddyProtocols, opensslMinProtocol, tlsMinFlag, rsaBits;
+var lines, NOTE_TLS, nginxProtocols, nginxCiphers, nginxHybridPq, apacheProtocols, apacheCiphers, apacheHybridPq, caddyProtocols, caddyHybridPq, opensslMinProtocol, tlsMinFlag, rsaBits;
 var init_config2 = __esm({
   "src/engine/fixes/config.ts"() {
     "use strict";
     init_assets();
-    init_util();
+    init_pq();
     init_types2();
     lines = (fs) => fs.map((f) => f.line);
     NOTE_TLS = "Clients limited to TLS 1.0 or 1.1 (Android 4.3 and older, IE on Windows 7 without updates) can no longer connect.";
-    NOTE_PQ = "If the curve list was pinned for a compliance profile (for example FIPS P-256 only), close this PR.";
-    nginxProtocols = lineEdit((t) => t.replace(/ssl_protocols\s+[^;]+;/, "ssl_protocols TLSv1.2 TLSv1.3;"), [NOTE_TLS]);
-    nginxCiphers = lineEdit((t) => t.replace(/ssl_ciphers\s+[^;]+;/, `ssl_ciphers ${MOZILLA_INTERMEDIATE};`));
-    nginxHybridPq = lineEdit(
-      (t) => `${indentOf(t)}# Keytate Fix: ssl_ecdh_curve removed so OpenSSL's default groups apply (X25519MLKEM768 on OpenSSL 3.5+). Was: ${t.trim()}`,
-      ["nginx then uses OpenSSL's default groups. On OpenSSL 3.5 or later (Alpine 3.22+, Debian 13+, Ubuntu 25.04+) that includes X25519MLKEM768; on older OpenSSL it stays X25519 and P-256.", NOTE_PQ]
+    nginxProtocols = lineEdit((t) => t.replace(/(ssl_protocols\s+)[^;]+;/, "$1TLSv1.2 TLSv1.3;"), [NOTE_TLS]);
+    nginxCiphers = lineEdit((t) => t.replace(/(ssl_ciphers\s+)[^;]+;/, `$1${MOZILLA_INTERMEDIATE};`));
+    nginxHybridPq = pqEdit(
+      "nginx",
+      (t) => t.replace(/(ssl_ecdh_curve\s+)([^;]+);/, (m, lead, v) => /mlkem/i.test(v) || v.trim() === "auto" ? m : `${lead}${opensslPqGroupFor(v.trim())}:${v.trim()};`),
+      (fs) => [...new Set(fs.map((f) => String(f.data?.pqGroup ?? "X25519MLKEM768")))].join(" / ")
     );
-    apacheProtocols = lineEdit((t) => t.replace(/SSLProtocol\s+.+$/, "SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1"), [NOTE_TLS]);
-    apacheCiphers = lineEdit((t) => t.replace(/SSLCipherSuite\s+(?:SSL\s+)?.+$/, `SSLCipherSuite ${MOZILLA_INTERMEDIATE}`));
-    removeLine = lineEdit((t) => `${indentOf(t)}# Keytate Fix: removed so the TLS library's default groups apply (X25519MLKEM768 on OpenSSL 3.5+). Was: ${t.trim()}`, [NOTE_PQ]);
+    apacheProtocols = lineEdit((t) => t.replace(/(SSLProtocol\s+).+$/, "$1all -SSLv3 -TLSv1 -TLSv1.1"), [NOTE_TLS]);
+    apacheCiphers = lineEdit((t) => t.replace(/(SSLCipherSuite\s+)(?:SSL\s+)?.+$/, `$1${MOZILLA_INTERMEDIATE}`));
+    apacheHybridPq = pqEdit("apache", (t) => t.replace(/(SSLOpenSSLConfCmd\s+(?:Curves|Groups)\s+)(\S+)/, (m, lead, v) => /mlkem/i.test(v) ? m : `${lead}X25519MLKEM768:${v}`));
     caddyProtocols = lineEdit(
-      (t) => t.replace(/protocols\s+(\S+)(?:\s+(\S+))?/, (_m, _min, max) => max && !/tls1\.[01]$/i.test(max) ? `protocols tls1.2 ${max}` : "protocols tls1.2"),
+      (t) => t.replace(/(protocols\s+)(\S+)(?:(\s+)(\S+))?/, (_m, lead, _min, sep3, max) => max && !/tls1\.[01]$/i.test(max) ? `${lead}tls1.2${sep3}${max}` : `${lead}tls1.2`),
       [NOTE_TLS]
     );
+    caddyHybridPq = pqEdit("caddy", (t) => t.replace(/^(\s*curves\s+)(.+)$/, (m, lead, v) => /x25519mlkem768/i.test(v) ? m : `${lead}x25519mlkem768 ${v.trim()}`));
     opensslMinProtocol = lineEdit((t) => t.replace(/(MinProtocol\s*=\s*)\S+/, "$1TLSv1.2"), [NOTE_TLS]);
     tlsMinFlag = lineEdit((t) => t.replace(/--tls-min-v1\.[01]\b/g, "--tls-min-v1.2"), [NOTE_TLS]);
     rsaBits = lineEdit(
@@ -17720,7 +18781,8 @@ var init_csharp2 = __esm({
 });
 
 // src/engine/fixes/go.ts
-function fixImports(content, add, remove) {
+import { posix as posix5 } from "node:path";
+function fixImports(content, add2, remove) {
   const block = content.match(/^import\s*\(\n([\s\S]*?)\n\)/m);
   const single = content.match(/^import\s+"([^"]+)"\s*$/m);
   let specs;
@@ -17729,7 +18791,7 @@ function fixImports(content, add, remove) {
   else specs = [];
   specs = specs.filter((s) => !remove.some((r) => new RegExp(`^\\s*"${r}"\\s*$`).test(s)));
   const firstGap = specs.findIndex((s) => s.trim() === "");
-  for (const a of add) if (!specs.some((s) => new RegExp(`(^|\\s)"${a}"\\s*$`).test(s))) specs.splice(firstGap < 0 ? specs.length : firstGap, 0, `	"${a}"`);
+  for (const a of add2) if (!specs.some((s) => new RegExp(`(^|\\s)"${a}"\\s*$`).test(s))) specs.splice(firstGap < 0 ? specs.length : firstGap, 0, `	"${a}"`);
   const groups = [[]];
   for (const s of specs) {
     if (s.trim() === "") groups.push([]);
@@ -17754,7 +18816,7 @@ function hashUpgrade2(file, findings) {
   return { ...r, content: fixImports(r.content, ["crypto/sha256"], remove), notes: [...r.notes ?? [], "sha256.Sum256 returns a [32]byte where md5.Sum returned [16]byte and sha1.Sum [20]byte. Code that compares digests by length needs a check."] };
 }
 function tlsMinVersion(file, findings) {
-  const r = editLines(file, lines3(findings), (t) => t.replace(/\bMinVersion\s*:\s*tls\.Version(?:SSL30|TLS10|TLS11)\b/, "MinVersion: tls.VersionTLS12"));
+  const r = editLines(file, lines3(findings), (t) => t.replace(/\b(MinVersion\s*:\s*)tls\.Version(?:SSL30|TLS10|TLS11)\b/, "$1tls.VersionTLS12"));
   return r.changes.length ? ok(r.content, r.changes, ["Clients limited to TLS 1.0 or 1.1 can no longer connect."]) : fail("no MinVersion on the flagged lines");
 }
 function rewriteLiteral(file, findings, field, fn) {
@@ -17787,33 +18849,275 @@ ${lineIndent}` : next.join(", ");
 function tlsCiphers(file, findings) {
   const r = rewriteLiteral(file, findings, /\bCipherSuites\s*:\s*\[\]uint16\s*\{/, (items) => {
     const kept = items.filter((i) => !/_RC4_|_3DES_|_DES_|_NULL_|_EXPORT_/.test(i));
-    return kept.length ? kept : GCM_SUITES;
+    return kept.some((i) => /_GCM_|CHACHA20/.test(i)) ? kept : GCM_SUITES;
   });
   return r && r.changes.length ? ok(r.content, r.changes) : fail("CipherSuites literal not found");
 }
 function tlsHybridPq(file, findings, facts) {
-  const minor = nearest(facts.goMinorByDir, file.path);
-  if (minor != null && minor >= 24) {
-    const r = rewriteLiteral(file, findings, /\bCurvePreferences\s*:\s*\[\]tls\.CurveID\s*\{/, (items) => ["tls.X25519MLKEM768", ...items.filter((i) => i !== "tls.X25519MLKEM768")]);
-    return r && r.changes.length ? ok(r.content, r.changes, [`go.mod declares go 1.${minor}, which supports tls.X25519MLKEM768. It is listed first; the existing curves stay as fallbacks for older clients.`]) : fail("CurvePreferences literal not found");
-  }
   let content = file.content;
   const changes = [];
+  const declined = [];
+  const used = /* @__PURE__ */ new Map();
+  const targets = new Set(lines3(findings));
   const code2 = stripComments(content, "go");
-  for (const m of [...all(/^[ \t]*CurvePreferences\s*:\s*\[\]tls\.CurveID\s*\{/m, code2)].reverse()) {
+  const cross = goCrossFile(file, facts);
+  for (const m of [...all(/\bCurvePreferences\s*(?::|=)\s*\[\]tls\.CurveID\s*\{/, code2)].reverse()) {
+    const line = code2.slice(0, m.index).split("\n").length;
+    if (!targets.has(line)) continue;
     const open2 = m.index + m[0].length - 1;
     const close = matchBracket(code2, open2, "go");
-    if (close < 0) continue;
-    let end = close + 1;
-    if (content[end] === ",") end++;
-    const nl = content.indexOf("\n", end);
-    if (content.slice(end, nl === -1 ? content.length : nl).trim()) return fail("CurvePreferences shares a line with other fields");
-    end = nl === -1 ? content.length : nl + 1;
-    const before = content.slice(m.index, end);
-    content = content.slice(0, m.index) + content.slice(end);
-    changes.unshift({ file: file.path, line: code2.slice(0, m.index).split("\n").length, before: before.trim().replace(/\s+/g, " "), after: "(removed: Go's default curve preferences apply)" });
+    if (close < 0) return fail("CurvePreferences literal is not closed");
+    const inner = code2.slice(open2 + 1, close);
+    if (/MLKEM/.test(inner)) continue;
+    const group = goPqGroupFor(inner);
+    const side = tlsConfigSide(code2, m.index, cross, file.path);
+    if (side !== "server") {
+      declined.push({ line, reason: clientReason(side, group) });
+      continue;
+    }
+    const rt = pqRuntime("go", facts, file.path, { goGroup: group });
+    if (!rt.ok) return fail(`tls.${group} needs ${rt.need}`);
+    used.set(group, rt.declared);
+    const first = inner.search(/\S/);
+    let insert;
+    let at;
+    if (first < 0) return fail("CurvePreferences is empty; Go's defaults already include X25519MLKEM768");
+    if (inner.slice(0, first).includes("\n")) {
+      const lineStartAt = open2 + 1 + inner.lastIndexOf("\n", first) + 1;
+      at = lineStartAt;
+      insert = `${indentOf(content.slice(lineStartAt))}tls.${group},
+`;
+    } else {
+      at = open2 + 1 + first;
+      insert = `tls.${group}, `;
+    }
+    const before = content.slice(m.index, close + 1);
+    content = content.slice(0, at) + insert + content.slice(at);
+    const after = content.slice(m.index, close + 1 + insert.length);
+    changes.unshift({ file: file.path, line, before: before.replace(/\s+/g, " "), after: after.replace(/\s+/g, " ") });
   }
-  return changes.length ? ok(content, changes, ["Go's defaults include X25519MLKEM768 from Go 1.24. Upgrading the toolchain then turns hybrid key exchange on with no further change."]) : fail("CurvePreferences not found");
+  if (!changes.length) return declined.length ? ok(file.content, [], [], { declined: declined.reverse() }) : fail("CurvePreferences literal not found on the flagged lines");
+  const notes = [...used].map(
+    ([g, declared]) => g === "SecP256r1MLKEM768" ? `${declared} supports tls.SecP256r1MLKEM768. The list holds only NIST curves, so the NIST hybrid (P-256 + ML-KEM-768) is offered first rather than X25519MLKEM768; every existing curve stays, in order, for clients without post-quantum support.` : `${declared} supports tls.X25519MLKEM768. It is offered first; every existing curve stays, in order, for clients without post-quantum support.`
+  );
+  return ok(content, changes, [...notes, NOTE_PQ_COMPLIANCE], { declined: declined.reverse() });
+}
+function clientReason(side, group) {
+  const lead = side === "client" ? "This CurvePreferences list is on a TLS client: the code uses it to connect to other servers. Keytate Fix opens pull requests only for server-side TLS settings, so this is an issue." : "Keytate Fix could not show that this CurvePreferences list belongs to a TLS server (an http.Server, a tls.Listen or tls.NewListener listener, or gRPC server credentials), from this file or from the files in its Go module that use it. It opens pull requests only for server-side TLS settings, so it treats this list as a client's and reports an issue.";
+  const go = group === "SecP256r1MLKEM768" ? "Go 1.26" : "Go 1.24";
+  return `${lead} On a client, adding tls.${group} makes every ClientHello this code sends carry a 1,216-byte ML-KEM-768 key share, so the message no longer fits in one network packet. Most servers accept that, but some servers and middleboxes mishandle a ClientHello split across packets, and the handshake stalls until it times out. Keytate saw this happen when it tested its pull requests against real projects' CI: in gan-of-culture/get-sauce, an HTTP client with this change timed out in the TLS handshake with one public site on both runs, while the unchanged list connected on both. To fix it, put tls.${group} first in the list (needs ${go} or later in go.mod), then test the change against every host this client connects to before merging.`;
+}
+function add(t, side, pos, what) {
+  t.found.add(side);
+  t.evidence.push(`${side}: ${what} at ${t.path}:${t.code.slice(0, pos).split("\n").length}`);
+}
+function tlsConfigSide(code2, offset, cross, path = "this file") {
+  return tlsConfigSideDetail(code2, offset, cross, path).side;
+}
+function tlsConfigSideDetail(code2, offset, cross, path = "this file") {
+  const t = { code: code2, path, found: /* @__PURE__ */ new Set(), evidence: [], seen: /* @__PURE__ */ new Set(), roots: cross ? [] : null };
+  const assign = code2.slice(0, offset).match(/([\w.]+)\.\s*$/);
+  if (assign && /^\s*CurvePreferences\s*=/.test(code2.slice(offset))) {
+    const name = assign[1];
+    const at = offset - assign[0].length;
+    traceName(t, name, at, 0);
+    const scope = scopeOf2(code2, name, at);
+    const n = esc(name.split(".").at(-1));
+    const field = new RegExp(`(?<![\\w])${n}\\.(?:${SERVER_ONLY_FIELDS})\\s*=`).exec(scope.text);
+    if (field) add(t, "server", scope.base + field.index, "server-only field");
+    const def = scope.text.match(new RegExp(`(?<![\\w])${n}\\s*(?::=|=)\\s*&?\\s*tls\\.Config\\s*\\{`));
+    if (def) {
+      const o = scope.base + def.index + def[0].length - 1;
+      const close = matchBracket(code2, o, "go");
+      if (close > o && new RegExp(`(?:^|[{,\\s])(?:${SERVER_ONLY_FIELDS})\\s*:`).test(code2.slice(o + 1, close))) add(t, "server", o, "server-only field");
+    }
+  } else {
+    const o = openers(code2, offset).at(-1);
+    if (!o || o.ch !== "{" || !/&?\s*tls\.Config\s*$/.test(code2.slice(Math.max(0, o.i - 40), o.i))) return { side: "unknown", evidence: [] };
+    const close = matchBracket(code2, o.i, "go");
+    if (new RegExp(`(?:^|[{,\\s])(?:${SERVER_ONLY_FIELDS})\\s*:`).test(code2.slice(o.i + 1, close < 0 ? offset : close))) add(t, "server", o.i, "server-only field");
+    const start = exprStart(code2, o.i);
+    const name = code2.slice(Math.max(0, start - 120), start).match(/(?:^|[^\w.])(\w+)\s*(?::=|=)\s*$/)?.[1];
+    if (name) {
+      const sc = scopeOf2(code2, name, start);
+      const f = new RegExp(`(?<![\\w.])${esc(name)}\\.(?:${SERVER_ONLY_FIELDS})\\s*=(?!=)`).exec(sc.text);
+      if (f) add(t, "server", sc.base + f.index, "server-only field");
+    }
+    traceValue(t, start, 0);
+  }
+  if (cross && t.roots?.length) followAcrossFiles(t, cross);
+  const side = t.found.has("client") ? "client" : t.found.has("server") ? "server" : "unknown";
+  return { side, evidence: t.evidence };
+}
+function followAcrossFiles(t, cross) {
+  const roots = [...new Map(t.roots.map((r) => [`${r.kind}:${r.name}`, r])).values()];
+  for (const peer of cross.peers) {
+    const pt = { code: peer.code, path: peer.path, found: t.found, evidence: t.evidence, seen: /* @__PURE__ */ new Set(), roots: null };
+    for (const r of roots) {
+      if (peer.qualifier !== null && (r.kind === "field" || !/^[A-Z]/.test(r.name))) continue;
+      const q = peer.qualifier ? `${esc(peer.qualifier)}\\.` : "";
+      const lead = peer.qualifier ? "(?<![\\w.])" : r.kind === "func" ? "(?<![\\w])" : r.kind === "field" ? "\\." : "(?<![\\w.])";
+      const tail = r.kind === "func" ? "\\s*\\(" : "(?![\\w(])";
+      for (const m of peer.code.matchAll(new RegExp(`${lead}${q}${esc(r.name)}${tail}`, "g"))) {
+        const at = m.index + (r.kind === "field" && !peer.qualifier ? 1 : 0);
+        const end = m.index + m[0].length;
+        if (r.kind === "func" && /\bfunc\s+(?:\([^)]*\)\s*)?$/.test(peer.code.slice(Math.max(0, at - 80), at))) continue;
+        if (r.kind !== "func" && /^\s*(?::=|=(?!=))/.test(peer.code.slice(end))) continue;
+        traceValue(pt, exprStart(peer.code, at), 0);
+      }
+    }
+  }
+}
+function exprStart(code2, i) {
+  let j = i;
+  while (j > 0 && /[\w.&*]/.test(code2[j - 1])) j--;
+  return j;
+}
+function openers(code2, pos) {
+  const stack = [];
+  for (let i = 0; i < pos; i++) {
+    const c = code2[i];
+    if (c === '"' || c === "'") {
+      for (i++; i < pos && code2[i] !== c && code2[i] !== "\n"; i++) if (code2[i] === "\\") i++;
+    } else if (c === "`") {
+      for (i++; i < pos && code2[i] !== "`"; i++) ;
+    } else if (c === "{" || c === "(" || c === "[") stack.push({ i, ch: c });
+    else if (c === "}" || c === ")" || c === "]") stack.pop();
+  }
+  return stack;
+}
+function enclosingFunc(code2, pos) {
+  const outer = openers(code2, pos).find((o) => o.ch === "{");
+  if (!outer) return null;
+  const sig = code2.slice(code2.lastIndexOf("\n", outer.i) + 1, outer.i);
+  const funcAt = code2.lastIndexOf("\nfunc ", outer.i);
+  const head = funcAt < 0 ? "" : code2.slice(funcAt, outer.i);
+  const fn = (/^func\b/.test(sig) ? sig : /\n}/.test(head) ? "" : head).match(/^\n?func\s+(?:\([^)]*\)\s*)?(\w+)/);
+  if (!fn) return null;
+  const close = matchBracket(code2, outer.i, "go");
+  const sigStart = /^func\b/.test(sig) ? code2.lastIndexOf("\n", outer.i) + 1 : funcAt + 1;
+  return { name: fn[1], body: code2.slice(outer.i, close < 0 ? code2.length : close + 1), start: outer.i, sigStart };
+}
+function scopeOf2(code2, name, at) {
+  if (name.includes(".")) return { text: code2, base: 0 };
+  const fn = enclosingFunc(code2, at);
+  return fn ? { text: fn.body, base: fn.start } : { text: code2, base: 0 };
+}
+function traceName(t, name, at, depth) {
+  const { code: code2 } = t;
+  const fn = name.includes(".") ? null : enclosingFunc(code2, at);
+  const key = `${name}@${fn?.start ?? 0}`;
+  if (t.seen.has(key) || depth > MAX_DEPTH) return;
+  t.seen.add(key);
+  if (t.roots && (name.includes(".") || !fn)) t.roots.push({ kind: name.includes(".") ? "field" : "var", name: name.split(".").at(-1) });
+  const scope = scopeOf2(code2, name, at);
+  const dotted = name.includes(".");
+  const re = dotted ? new RegExp(`\\.${esc(name.split(".").at(-1))}(?![\\w(])`, "g") : new RegExp(`(?<![\\w.])${esc(name)}(?![\\w(])`, "g");
+  for (const m of scope.text.matchAll(re)) {
+    const pos = scope.base + m.index + (dotted ? 1 : 0);
+    if (/^\s*(?::=|=(?!=))/.test(code2.slice(pos + m[0].length - (dotted ? 1 : 0)))) continue;
+    traceValue(t, exprStart(code2, pos), depth + 1);
+  }
+}
+function traceFunc(t, name, depth) {
+  const { code: code2 } = t;
+  if (t.seen.has(`${name}()`) || depth > MAX_DEPTH) return;
+  t.seen.add(`${name}()`);
+  t.roots?.push({ kind: "func", name });
+  for (const m of code2.matchAll(new RegExp(`(?<![\\w])${esc(name)}\\s*\\(`, "g"))) {
+    if (/\bfunc\s+(?:\([^)]*\)\s*)?$/.test(code2.slice(Math.max(0, m.index - 80), m.index))) continue;
+    traceValue(t, exprStart(code2, m.index), depth + 1);
+  }
+}
+function traceValue(t, start, depth) {
+  const { code: code2 } = t;
+  const before = code2.slice(Math.max(0, start - 300), start);
+  const assigned = before.match(/(?:^|[^\w.])([\w.]+)(?:\s*,\s*\w+)*\s*(?::=|=)\s*$/);
+  if (assigned && !/[=!<>]=\s*$/.test(before)) {
+    const target = assigned[1];
+    const field = target.match(/\.(TLSClientConfig|TLSConfig|TLS)$/);
+    if (field?.[1] === "TLSClientConfig") add(t, "client", start, "TLSClientConfig");
+    else if (field) {
+      const owner = target.slice(0, -field[0].length);
+      if (isServerVar(code2, owner, start)) add(t, "server", start, `${field[1]} of an http.Server`);
+    } else traceName(t, target, start, depth);
+    return;
+  }
+  if (/\breturn\s*$/.test(before)) {
+    const fn = enclosingFunc(code2, start);
+    if (fn) traceFunc(t, fn.name, depth);
+    return;
+  }
+  const o = openers(code2, start).at(-1);
+  if (!o) return;
+  const head = code2.slice(Math.max(0, o.i - 120), o.i);
+  const between = code2.slice(o.i + 1, start);
+  if (o.ch === "{") {
+    const field = between.match(/(?:^|[,{\s])(\w+)\s*:\s*$/)?.[1];
+    const type = head.match(/([\w.]+)\s*$/)?.[1] ?? "";
+    if (field === "TLSClientConfig") add(t, "client", start, "TLSClientConfig");
+    else if (type === "tls.Dialer" && field === "Config") add(t, "client", start, "tls.Dialer");
+    else if ((field === "TLSConfig" || field === "TLS") && SERVER_TYPES.test(type)) add(t, "server", start, `${type} ${field}`);
+    return;
+  }
+  if (o.ch === "(") {
+    const fn = head.match(/([\w.]+)\s*$/)?.[1] ?? "";
+    if (SERVER_CALLS.test(fn)) add(t, "server", start, fn);
+    else if (CLIENT_CALLS.test(fn)) add(t, "client", start, fn);
+    else if (fn === "credentials.NewTLS") traceCreds(t, exprStart(code2, o.i - fn.length));
+  }
+}
+function traceCreds(t, start) {
+  const { code: code2 } = t;
+  const before = code2.slice(Math.max(0, start - 300), start);
+  const assigned = before.match(/(?:^|[^\w.])(\w+)(?:\s*,\s*\w+)*\s*:?=\s*$/);
+  if (assigned) {
+    const scope = scopeOf2(code2, assigned[1], start);
+    const n = esc(assigned[1]);
+    const s = new RegExp(`\\bgrpc\\.Creds\\(\\s*${n}\\s*\\)`).exec(scope.text);
+    if (s) add(t, "server", scope.base + s.index, "grpc.Creds");
+    const c = new RegExp(`\\bgrpc\\.WithTransportCredentials\\(\\s*${n}\\s*\\)`).exec(scope.text);
+    if (c) add(t, "client", scope.base + c.index, "grpc.WithTransportCredentials");
+    return;
+  }
+  const o = openers(code2, start).at(-1);
+  if (o?.ch !== "(") return;
+  const fn = code2.slice(Math.max(0, o.i - 80), o.i).match(/([\w.]+)\s*$/)?.[1];
+  if (fn === "grpc.Creds") add(t, "server", start, "grpc.Creds");
+  else if (fn === "grpc.WithTransportCredentials") add(t, "client", start, "grpc.WithTransportCredentials");
+}
+function isServerVar(code2, name, at) {
+  const fn = name.includes(".") ? null : enclosingFunc(code2, at);
+  const scope = fn ? code2.slice(fn.sigStart, fn.start + fn.body.length) : code2;
+  const n = esc(name.split(".").at(-1));
+  return new RegExp(`(?:^|[^\\w])${n}\\s*(?::=|=)\\s*&?\\s*(?:http|http3|httptest)\\.(?:Server\\s*\\{|NewUnstartedServer\\()|\\bvar\\s+${n}\\s+\\*?(?:http|http3|httptest)\\.Server\\b|\\b${n}\\s+\\*?(?:http|http3)\\.Server\\b`).test(scope);
+}
+function goCrossFile(file, facts) {
+  const sources = facts.goSources;
+  if (!sources) return void 0;
+  const dir = posix5.dirname(file.path) === "." ? "" : posix5.dirname(file.path);
+  const pkg = stripComments(file.content, "go").match(/^\s*package\s+(\w+)/m)?.[1];
+  if (!pkg) return void 0;
+  const modDir = Object.keys(facts.goModuleByDir ?? {}).filter((d) => d === "" || dir === d || dir.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
+  const importPath = modDir === void 0 ? null : [facts.goModuleByDir[modDir], dir.slice(modDir.length).replace(/^\//, "")].filter(Boolean).join("/");
+  const peers = [];
+  for (const s of sources) {
+    if (s.path === file.path) continue;
+    const sdir = posix5.dirname(s.path) === "." ? "" : posix5.dirname(s.path);
+    if (sdir === dir) {
+      const code3 = stripComments(s.content, "go");
+      if (code3.match(/^\s*package\s+(\w+)/m)?.[1] === pkg) peers.push({ path: s.path, code: code3, qualifier: null });
+      continue;
+    }
+    if (!importPath || !s.content.includes(`"${importPath}"`)) continue;
+    const code2 = stripComments(s.content, "go");
+    const imp = code2.match(new RegExp(`(?:^|[\\s(])(?:([\\w.]+)\\s+)?"${esc(importPath)}"`, "m"));
+    if (!imp) continue;
+    const alias = imp[1] ?? pkg;
+    if (alias === "_") continue;
+    peers.push({ path: s.path, code: code2, qualifier: alias === "." ? null : alias });
+  }
+  return { peers };
 }
 function rsaKeySize2(file, findings) {
   const r = editLines(file, lines3(findings), (t) => t.replace(/(\brsa\.GenerateKey\s*\([^,]+,\s*)(\d+)(\s*\))/, (m, a, n, b) => Number(n) < 2048 ? `${a}3072${b}` : m));
@@ -17840,17 +19144,24 @@ function jwtPin(file, findings) {
   }
   return changes.length ? ok(content, changes, ["Tokens signed with any other algorithm are now rejected."]) : fail("no jwt.Parse call to change");
 }
-var lines3, GCM_SUITES;
+var lines3, GCM_SUITES, SERVER_CALLS, CLIENT_CALLS, SERVER_TYPES, SERVER_ONLY_FIELDS, esc, MAX_DEPTH;
 var init_go2 = __esm({
   "src/engine/fixes/go.ts"() {
     "use strict";
     init_compat();
-    init_facts();
+    init_types2();
+    init_pq();
     init_util();
     init_source();
     init_types2();
     lines3 = (fs) => fs.map((f) => f.line);
     GCM_SUITES = ["tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", "tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"];
+    SERVER_CALLS = /^(?:tls\.(?:Listen|NewListener|Server)|quic\.(?:Listen|ListenAddr|ListenEarly|ListenAddrEarly)|http3\.ConfigureTLSConfig)$/;
+    CLIENT_CALLS = /^(?:tls\.(?:Dial|DialWithDialer|Client)|quic\.(?:Dial|DialAddr|DialEarly|DialAddrEarly))$/;
+    SERVER_TYPES = /^(?:http|http3|httptest)\.Server$/;
+    SERVER_ONLY_FIELDS = "ClientAuth|ClientCAs|GetCertificate|GetConfigForClient";
+    esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    MAX_DEPTH = 4;
   }
 });
 
@@ -18323,6 +19634,17 @@ function dedent(changes) {
     return { ...c, before: strip(c.before), after: strip(c.after) };
   });
 }
+function tlsHybridPq2(file, findings, facts) {
+  const rt = pqRuntime("java", facts, file.path);
+  if (!rt.ok) return fail(`X25519MLKEM768 needs ${rt.need}`);
+  const r = editLines(
+    file,
+    findings.map((f) => f.line),
+    (t) => t.replace(/(\bSystem\.setProperty\s*\(\s*"jdk\.tls\.namedGroups"\s*,\s*")([^"]*)"/, (m, lead, groups) => /mlkem/i.test(groups) || !groups.trim() ? m : `${lead}X25519MLKEM768,${groups}"`).replace(/(\bsetNamedGroups(?:Method)?\s*\(\s*(?:\w+\s*,\s*)?new\s+String\s*\[\s*\]\s*\{\s*)(?=")/, (m, lead) => /mlkem/i.test(t) ? m : `${lead}"X25519MLKEM768", `)
+  );
+  if (!r.changes.length) return fail("the named-group list is not a literal on the flagged line");
+  return ok(r.content, r.changes, [`${rt.declared} supports X25519MLKEM768 (JEP 527). It is offered first; every existing group stays, in order, for peers without post-quantum support.`, NOTE_PQ_COMPLIANCE]);
+}
 var lines4;
 var init_java2 = __esm({
   "src/engine/fixes/java.ts"() {
@@ -18331,6 +19653,7 @@ var init_java2 = __esm({
     init_functions();
     init_util();
     init_source();
+    init_pq();
     init_types2();
     lines4 = (fs) => fs.map((f) => f.line);
   }
@@ -18420,22 +19743,35 @@ function tlsCiphers2(file, findings) {
   const r = editLines(file, lines5(findings), (t) => t.replace(/\bciphers\s*:\s*(['"])[^'"]+\1/, (_m, q) => `ciphers: ${q}${MOZILLA_INTERMEDIATE}${q}`));
   return r.changes.length ? ok(r.content, r.changes) : fail("no ciphers option on the flagged lines");
 }
-function tlsHybridPq2(file, findings, facts) {
-  const major = nearest(facts.nodeMajorByDir, file.path);
-  const modern = major != null && major >= 24;
-  const r = editLines(
-    file,
-    lines5(findings),
-    (t) => t.replace(/\becdhCurve\s*:\s*(['"])([^'"]+)\1/, (_m, q, curves) => {
-      if (!modern) return `ecdhCurve: ${q}auto${q}`;
-      const list = curves.split(":").filter((c) => c && c.toUpperCase() !== "X25519MLKEM768");
-      return `ecdhCurve: ${q}${["X25519MLKEM768", ...list].join(":")}${q}`;
-    })
-  );
-  if (!r.changes.length) return fail("no ecdhCurve option on the flagged lines");
-  return ok(r.content, r.changes, [
-    modern ? `This package pins Node ${major}, whose OpenSSL supports X25519MLKEM768, so the hybrid group is listed first and the existing curves stay as fallbacks for older clients.` : "The Node version is not pinned to 24 or later, so the curve list is set to OpenSSL's defaults ('auto'). On Node 24+ those defaults include X25519MLKEM768; on older Node they stay classical but keep working."
-  ]);
+function tlsHybridPq3(file, findings, facts) {
+  const rt = pqRuntime("js", facts, file.path);
+  if (!rt.ok) return fail(`X25519MLKEM768 needs ${rt.need}`);
+  const groupAt = new Map(findings.map((f) => [f.line, String(f.data?.pqGroup ?? "X25519MLKEM768")]));
+  const r = editLines(file, lines5(findings), (t, line) => {
+    const group = groupAt.get(line) ?? "X25519MLKEM768";
+    return t.replace(
+      /\b(ecdhCurve\s*:\s*|DEFAULT_ECDH_CURVE\s*=\s*)(['"])([^'"]+)\2/,
+      (m, lead, q, curves) => /mlkem/i.test(curves) || curves.trim().toLowerCase() === "auto" ? m : `${lead}${q}${group}:${curves}${q}`
+    ).replace(/\b(ecdhCurve\s*:\s*\[\s*)(?=(['"]))(?=[^\]]*\]\s*\.join)/, (m, lead, q) => /mlkem/i.test(t) ? m : `${lead}${q}${group}${q}, `);
+  });
+  let content = r.content;
+  const targets = new Set(lines5(findings));
+  for (const m of [...content.matchAll(/\becdhCurve\s*:\s*\[[ \t]*\n([ \t]*)(['"])/g)].reverse()) {
+    const line = content.slice(0, m.index).split("\n").length;
+    if (!targets.has(line)) continue;
+    const open2 = content.indexOf("[", m.index);
+    const close = matchBracket(content, open2, "js");
+    if (close < 0 || /mlkem/i.test(content.slice(m.index, close))) continue;
+    const at = m.index + m[0].length - m[1].length - 1;
+    const before = content.slice(m.index, close + 1);
+    content = content.slice(0, at) + `${m[1]}${m[2]}${groupAt.get(line) ?? "X25519MLKEM768"}${m[2]},
+` + content.slice(at);
+    r.changes.push({ file: file.path, line, before: before.replace(/\s+/g, " "), after: content.slice(m.index, matchBracket(content, open2, "js") + 1).replace(/\s+/g, " ") });
+  }
+  r.content = content;
+  if (!r.changes.length) return fail("no ecdhCurve list on the flagged lines");
+  const groups = [...new Set(findings.map((f) => String(f.data?.pqGroup ?? "X25519MLKEM768")))].join(" / ");
+  return ok(r.content, r.changes, [`${rt.declared} bundles OpenSSL 3.5, which knows ${groups}. It is offered first; every existing curve stays, in order, for clients without post-quantum support.`, NOTE_PQ_COMPLIANCE]);
 }
 function rsaKeySize4(file, findings) {
   const content = file.content;
@@ -18499,8 +19835,18 @@ function jwtPin2(file, findings) {
         const lead = third.length - third.trimStart().length;
         const pos = args[2][0] + lead;
         if (third.trim().startsWith("{")) {
-          const inner = third.trim().slice(1).trim();
-          content = content.slice(0, pos + 1) + (inner.startsWith("}") ? ` ${opt} ` : ` ${opt},`) + content.slice(pos + 1);
+          const rest = third.trim().slice(1);
+          const inner = rest.trim();
+          const gap = rest.slice(0, rest.length - rest.trimStart().length);
+          if (inner.startsWith("}")) {
+            content = content.slice(0, pos) + `{ ${opt} }` + content.slice(pos + third.trim().indexOf("}") + 1);
+          } else if (gap.includes("\n")) {
+            const indent = gap.slice(gap.lastIndexOf("\n") + 1);
+            content = content.slice(0, pos + 1) + `
+${indent}${opt},` + content.slice(pos + 1);
+          } else {
+            content = content.slice(0, pos + 1) + ` ${opt},` + content.slice(pos + 1);
+          }
         } else {
           content = content.slice(0, pos) + `{ ${opt} }, ` + content.slice(pos);
         }
@@ -18515,9 +19861,10 @@ var lines5;
 var init_js2 = __esm({
   "src/engine/fixes/js.ts"() {
     "use strict";
+    init_pq();
+    init_types2();
     init_compat();
     init_assets();
-    init_facts();
     init_js();
     init_util();
     init_source();
@@ -18550,6 +19897,15 @@ function ensureImport(content, module) {
       continue;
     }
     if (/^(import|from)\s+\S+/.test(l)) at = i + 1;
+  }
+  const block = [];
+  for (let i = 0; i < ls.length; i++) {
+    if (/^import\s+[\w.]+\s*$/.test(ls[i])) block.push(i);
+    else if (block.length && !/^(from\s+\S+\s+import\b|import\s)/.test(ls[i])) break;
+  }
+  if (block.length) {
+    const after = block.find((i) => ls[i].replace(/^import\s+/, "").trim() > module);
+    at = after ?? block[block.length - 1] + 1;
   }
   ls.splice(at, 0, `import ${module}`);
   return { content: ls.join("\n"), added: true, at: at + 1 };
@@ -18631,16 +19987,6 @@ function tlsCiphers3(file, findings) {
   const r = editLines(file, lines6(findings), (t) => t.replace(/\.set_ciphers\s*\(\s*(['"])[^'"]+\1/, (_m, q) => `.set_ciphers(${q}${MOZILLA_INTERMEDIATE}${q}`));
   return r.changes.length ? ok(r.content, r.changes) : fail("no set_ciphers on the flagged lines");
 }
-function tlsHybridPq3(file, findings) {
-  const q = quoteOf(file.content);
-  void q;
-  const r = editLines(
-    file,
-    lines6(findings),
-    (t) => /\.set_ecdh_curve\s*\(/.test(t) ? `${indentOf(t)}# Keytate Fix: removed set_ecdh_curve so OpenSSL's default groups apply (X25519MLKEM768 on OpenSSL 3.5+).` : t
-  );
-  return r.changes.length ? ok(r.content, r.changes, ["If the curve was pinned for a compliance profile (for example FIPS P-256 only), close this PR."]) : fail("no set_ecdh_curve on the flagged lines");
-}
 function rsaKeySize5(file, findings) {
   const r = editLines(
     file,
@@ -18707,14 +20053,13 @@ var init_registry = __esm({
       "js.secure-random": secureRandom,
       "js.tls-min-version": tlsMinVersion2,
       "js.tls-ciphers": tlsCiphers2,
-      "js.tls-hybrid-pq": tlsHybridPq2,
+      "js.tls-hybrid-pq": tlsHybridPq3,
       "js.rsa-key-size": withKeygenCompat("js", rsaKeySize4),
       "js.jwt-pin": jwtPin2,
       "py.hash-upgrade": hashUpgrade5,
       "py.secure-random": secureRandom2,
       "py.tls-min-version": tlsMinVersion3,
       "py.tls-ciphers": tlsCiphers3,
-      "py.tls-hybrid-pq": tlsHybridPq3,
       "py.rsa-key-size": withKeygenCompat("python", rsaKeySize5),
       "py.jwt-pin": jwtPin3,
       "go.hash-upgrade": hashUpgrade2,
@@ -18727,6 +20072,7 @@ var init_registry = __esm({
       "java.cipher-gcm": cipherToGcm3,
       "java.tls-context": tlsContext,
       "java.tls-protocols": tlsProtocols2,
+      "java.tls-hybrid-pq": tlsHybridPq2,
       "java.rsa-key-size": withKeygenCompat("java", rsaKeySize3),
       "csharp.hash-upgrade": hashUpgrade,
       "csharp.cipher-gcm": cipherToGcm,
@@ -18740,8 +20086,9 @@ var init_registry = __esm({
       "caddy.tls-protocols": caddyProtocols,
       "caddy.tls-ciphers": caddyCiphers,
       "caddy.tls-hybrid-pq": caddyHybridPq,
+      "caddy.json-tls-hybrid-pq": caddyJsonHybridPq,
       "openssl.min-protocol": opensslMinProtocol,
-      "config.remove-line": removeLine,
+      "apache.tls-hybrid-pq": apacheHybridPq,
       "config.tls-min-flag": tlsMinFlag,
       "config.rsa-bits": withKeygenCompat(null, rsaBits)
     };
@@ -18752,8 +20099,244 @@ var init_registry = __esm({
   }
 });
 
-// src/engine/fixes/validate.ts
+// src/engine/fixes/confidence.ts
+function categoryConfidence(category, measured = MEASURED, languages = []) {
+  if (!languages.length) return 0;
+  return Math.min(
+    ...languages.map((l) => {
+      const m = measured[`${category}:${l}`];
+      return m && m.prs >= MIN_SAMPLES ? m.ok / m.prs : 0;
+    })
+  );
+}
+function fixConfidence(category, opts, measured = MEASURED) {
+  let c = categoryConfidence(category, measured, opts.languages);
+  if (opts.validations.some((x) => x.v.unavailable)) c *= 0.9;
+  if (opts.assisted) c *= 0.8;
+  return Math.round(c * 1e3) / 1e3;
+}
+var MIN_PR_CONFIDENCE, MEASURED, MIN_SAMPLES;
+var init_confidence = __esm({
+  "src/engine/fixes/confidence.ts"() {
+    "use strict";
+    MIN_PR_CONFIDENCE = 0.95;
+    MEASURED = {
+      // 2026-12-05, fourth pass (docs/EVAL.md): `measure tuned:raw4 heldout:raw4 tls:raw4 tls2:raw4 tls3:raw4 heldout2:after`.
+      // Gate-off reruns of every tuning set with the final engine (NIST-only Go lists, official/related nginx images,
+      // TLS set 3's nginx repos), plus held-out 2's single run, whose two failed PRs count by the owner's decision.
+      // Held-out 3 and 4 are reported, never counted here. pq-key-exchange:go and :nginx have 10+ samples at 95%+.
+      // 2026-12-05, fifth pass: nginx NIST-only lists now get SecP256r1MLKEM768, which changed 9 of the 15 nginx patches.
+      // All 15 were rerun gate-off with the final codemod (`tls:raw5 tls2:raw5 tls3:raw5`), passed nginx -t and were
+      // re-reviewed: still 15/15. Since the post-quantum scope change, only pq-key-exchange and weak-cipher can open PRs
+      // (src/engine/scope.ts); the tls, jwt, randomness, rsa-key-size and weak-hash rows are Advisory history and never used.
+      // 2026-12-06, sixth pass: TLS set 4 (62 Node/Java/Caddy repos that pin groups literally) plus gate-off reruns of TLS
+      // sets 1-3 with the final engine: `measure tls:raw6 tls2:raw6 tls3:raw6 tls4:raw3`. A patch now counts only when every
+      // changed file was really parsed (node --check / tsc, caddy validate, gofmt + go doc, nginx -t). Node and Caddy stay
+      // below MIN_SAMPLES: most Node pins sit on runtimes without OpenSSL 3.5 or are deliberate compatibility rollbacks
+      // (now issues), most Caddy lists are NIST-only or use names Caddy rejects (now issues). No Java repo declares JDK 27.
+      // 2026-12-06, server-only rule: Go pq-key-exchange PRs now open only for lists the file shows to be on a server
+      // (fixes/go.ts tlsConfigSide); client and undetermined lists are issues. `sides tls:raw6 tls2:raw6 tls3:raw6 tls4:raw3`
+      // re-decided the 33 measured Go PRs from their pinned files: 24 stay PRs (all 24 ok, patches unchanged) and 9 become
+      // issues (2 clients, 7 not provably server-side). nginx (ssl_ecdh_curve is server-only), Caddy and Node are unchanged.
+      // 2026-12-07, cross-file detection (`sides --full`): no measured Go PR changes (two unknowns became clients), so 24/24.
+      // 2026-12-07, release accuracy-2026-12-07: scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
+      "jwt:js": { prs: 3, ok: 2 },
+      "pq-key-exchange:caddy": { prs: 3, ok: 3 },
+      "pq-key-exchange:go": { prs: 24, ok: 24 },
+      "pq-key-exchange:js": { prs: 2, ok: 2 },
+      "pq-key-exchange:nginx": { prs: 15, ok: 15 },
+      "randomness:python": { prs: 2, ok: 2 },
+      "rsa-key-size:go": { prs: 1, ok: 1 },
+      "tls:csharp": { prs: 2, ok: 2 },
+      "tls:go": { prs: 3, ok: 1 },
+      "tls:java": { prs: 4, ok: 4 },
+      "tls:nginx": { prs: 4, ok: 3 },
+      "weak-hash:js": { prs: 1, ok: 1 },
+      "weak-hash:python": { prs: 1, ok: 0 }
+    };
+    MIN_SAMPLES = 10;
+  }
+});
+
+// src/engine/fixes/format.ts
 import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename as basename2, join as join2 } from "node:path";
+function run(cmd, args, input, cwd, timeoutMs = 2e4) {
+  return new Promise((resolve3) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const done = (r) => {
+      if (!settled) {
+        settled = true;
+        resolve3(r);
+      }
+    };
+    const child = spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/nonexistent" } });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      done({ code: null, stdout, stderr: "timed out", missing: false });
+    }, timeoutMs);
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      done({ code: null, stdout, stderr: e.message, missing: e.code === "ENOENT" });
+    });
+    child.stdout.on("data", (d) => stdout += d.toString());
+    child.stderr.on("data", (d) => {
+      if (stderr.length < 2e3) stderr += d.toString();
+    });
+    child.on("close", (code2) => {
+      clearTimeout(timer);
+      done({ code: code2, stdout, stderr, missing: false });
+    });
+    child.stdin.on("error", () => {
+    });
+    child.stdin.end(input);
+  });
+}
+function addedLines(before, after) {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  let p = 0;
+  while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  let s = 0;
+  while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  const am = a.slice(p, a.length - s);
+  const bm = b.slice(p, b.length - s);
+  if (am.length * bm.length > 4e6) return bm.map((text, i2) => ({ line: p + i2 + 1, text }));
+  const n = am.length;
+  const m = bm.length;
+  const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i2 = n - 1; i2 >= 0; i2--) for (let j2 = m - 1; j2 >= 0; j2--) dp[i2][j2] = am[i2] === bm[j2] ? dp[i2 + 1][j2 + 1] + 1 : Math.max(dp[i2 + 1][j2], dp[i2][j2 + 1]);
+  const out = [];
+  let i = 0;
+  let j = 0;
+  let removed = [];
+  let added = [];
+  const flush = () => {
+    added.forEach((x, k) => out.push(removed.length === added.length ? { ...x, replaced: removed[k] } : x));
+    removed = [];
+    added = [];
+  };
+  while (i < n || j < m) {
+    if (i < n && j < m && am[i] === bm[j]) {
+      flush();
+      i++;
+      j++;
+    } else if (j < m && (i >= n || dp[i][j + 1] >= dp[i + 1][j])) {
+      added.push({ line: p + j + 1, text: bm[j] });
+      j++;
+    } else {
+      removed.push(am[i]);
+      i++;
+    }
+  }
+  flush();
+  return out;
+}
+function insertedPart(text, replaced) {
+  if (replaced == null) return text.trim();
+  let p = 0;
+  while (p < text.length && p < replaced.length && text[p] === replaced[p]) p++;
+  let s = 0;
+  while (s < text.length - p && s < replaced.length - p && text[text.length - 1 - s] === replaced[replaced.length - 1 - s]) s++;
+  return text.slice(p, text.length - s);
+}
+function indentChar(content) {
+  let tabs = 0;
+  let spaces = 0;
+  for (const l of content.split("\n")) {
+    if (!/\S/.test(l)) continue;
+    if (l.startsWith("	")) tabs++;
+    else if (l.startsWith(" ")) spaces++;
+  }
+  if (tabs + spaces < 3) return null;
+  if (tabs >= 0.8 * (tabs + spaces)) return "	";
+  if (spaces >= 0.8 * (tabs + spaces)) return " ";
+  return null;
+}
+function quoteChar(content) {
+  const single = (content.match(/'[^'"\\\n]{0,80}'/g) ?? []).length;
+  const double = (content.match(/"[^'"\\\n]{0,80}"/g) ?? []).length;
+  if (single + double < 3) return null;
+  if (single >= 0.8 * (single + double)) return "'";
+  if (double >= 0.8 * (single + double)) return '"';
+  return null;
+}
+function styleProblems(language, before, after) {
+  const problems = [];
+  const indent = language === "go" ? "	" : indentChar(before);
+  const quote = language === "js" || language === "python" ? quoteChar(before) : null;
+  for (const l of addedLines(before, after)) {
+    const lead = l.text.match(/^[ \t]*/)[0];
+    const prevLead = l.replaced?.match(/^[ \t]*/)[0];
+    if (indent && lead !== prevLead && lead.includes(indent === "	" ? " " : "	") && !/^[ \t]*\*/.test(l.text)) {
+      problems.push(`line ${l.line}: indentation does not use the file's ${indent === "	" ? "tabs" : "spaces"}`);
+    }
+    if (/[ \t]+$/.test(l.text) && !(l.replaced != null && /[ \t]+$/.test(l.replaced))) problems.push(`line ${l.line}: trailing whitespace`);
+    const ins = insertedPart(l.text, l.replaced);
+    if (quote) {
+      const other = quote === "'" ? '"' : "'";
+      if (new RegExp(`${other}[^'"\\\\\\n]*${other}`).test(ins) && !new RegExp(`${quote}[^'"\\\\\\n]*${quote}`).test(ins)) problems.push(`line ${l.line}: uses ${other} where the file uses ${quote}`);
+    }
+    if (language === "js" && l.replaced != null && /\{\s*$/.test(l.replaced) && l.text.startsWith(l.replaced.trimEnd()) && /\S/.test(l.text.slice(l.replaced.trimEnd().length))) {
+      problems.push(`line ${l.line}: a property was added on the opening line of an expanded object (Prettier would collapse it)`);
+    }
+  }
+  return problems;
+}
+async function prettier(path, src2, config) {
+  const dir = await mkdtemp(join2(tmpdir(), "keytate-prettier-"));
+  try {
+    const cfg = join2(dir, "prettierrc.json");
+    await writeFile(cfg, config);
+    const r = await run(process.env.PRETTIER_BIN ?? "prettier", ["--config", cfg, "--no-editorconfig", "--stdin-filepath", basename2(path)], src2, dir);
+    return r.code === 0 ? r.stdout : null;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+async function formatPatched(file, before, after, facts) {
+  if (file.language === "go") {
+    const gofmt = process.env.GOFMT_BIN ?? "gofmt";
+    const pre = await run(gofmt, [], before);
+    if (!pre.missing && pre.code === 0 && pre.stdout === before) {
+      const post = await run(gofmt, [], after);
+      if (post.code !== 0) return { content: after, ok: false, method: "gofmt", detail: post.stderr.split("\n")[0] };
+      return { content: post.stdout, ok: true, method: "gofmt (file was gofmt-clean; patch reformatted)" };
+    }
+    const problems2 = styleProblems("go", before, after);
+    const why = pre.missing ? "gofmt not installed" : "file was not gofmt-clean before the patch";
+    return { content: after, ok: !problems2.length, method: `style check (${why})`, detail: problems2[0] };
+  }
+  if (file.language === "js" && facts?.prettierByDir) {
+    const config = nearest(facts.prettierByDir, file.path);
+    if (config && config !== "unresolved" && await prettierAvailable()) {
+      const pre = await prettier(file.path, before, config);
+      if (pre != null && pre === before) {
+        const post = await prettier(file.path, after, config);
+        if (post == null) return { content: after, ok: false, method: "prettier", detail: "prettier could not format the patched file" };
+        return { content: post, ok: true, method: "prettier (repo pins it; file was clean; patch reformatted)" };
+      }
+    }
+  }
+  const problems = styleProblems(file.language, before, after);
+  return { content: after, ok: !problems.length, method: "style check (indentation, quotes, object layout)", detail: problems[0] };
+}
+var prettierBin, prettierAvailable;
+var init_format = __esm({
+  "src/engine/fixes/format.ts"() {
+    "use strict";
+    init_facts();
+    prettierBin = null;
+    prettierAvailable = () => prettierBin ??= run(process.env.PRETTIER_BIN ?? "prettier", ["--version"], "").then((r) => !r.missing && r.code === 0);
+  }
+});
+
+// src/engine/fixes/validate.ts
+import { spawn as spawn2 } from "node:child_process";
 function pipe(cmd, args, input, timeoutMs = 15e3) {
   return new Promise((resolve3) => {
     let stderr = "";
@@ -18764,7 +20347,7 @@ function pipe(cmd, args, input, timeoutMs = 15e3) {
         resolve3(r);
       }
     };
-    const child = spawn(cmd, args, { stdio: ["pipe", "ignore", "pipe"], env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/nonexistent" } });
+    const child = spawn2(cmd, args, { stdio: ["pipe", "ignore", "pipe"], env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/nonexistent" } });
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       done({ code: null, stderr: "timed out", missing: false });
@@ -18817,8 +20400,17 @@ async function validateSyntax(file) {
       const err = lexicalError(file.content, file.language);
       return { ok: !err, method: "lexical check (strings, comments, brackets)", detail: err ?? void 0 };
     }
-    case "nginx":
-    case "caddy": {
+    case "caddy":
+      if (/\.json$/i.test(file.path) || /^\s*\{\s*"/.test(file.content)) {
+        try {
+          JSON.parse(file.content);
+          return { ok: true, method: "JSON parse" };
+        } catch (e) {
+          return { ok: false, method: "JSON parse", detail: e.message };
+        }
+      }
+    // falls through
+    case "nginx": {
       const ok2 = balanced(stripComments(file.content, file.language));
       return { ok: ok2, method: "brace balance", detail: ok2 ? void 0 : "unbalanced braces" };
     }
@@ -18899,7 +20491,7 @@ var init_validate = __esm({
 
 // src/engine/fixes/plan.ts
 function prDetail(p) {
-  return { changes: p.changes.map((c) => ({ ...c, before: maskBlock(c.before), after: maskBlock(c.after) })), notes: [...new Set(p.notes)], validations: p.validations.map((v) => ({ file: v.file, method: v.v.method, ok: v.v.ok })), assisted: p.assisted, migrations: p.migrations, formatChanging: p.formatChanging };
+  return { changes: p.changes.map(storedChange), notes: [...new Set(p.notes)], validations: p.validations.map((v) => ({ file: v.file, method: v.v.method, ok: v.v.ok })), assisted: p.assisted, migrations: p.migrations, formatChanging: p.formatChanging };
 }
 async function check(original, content, targeted, facts) {
   const next = { ...original, content };
@@ -18915,7 +20507,7 @@ async function check(original, content, targeted, facts) {
   const beforeRules = /* @__PURE__ */ new Map();
   for (const f of before) beforeRules.set(f.ruleId, (beforeRules.get(f.ruleId) ?? 0) + 1);
   for (const f of after) {
-    if (f.tier === "quantum" && f.category === "asymmetric") continue;
+    if (f.category === "pq-inventory") continue;
     if (f.ruleId.endsWith(".legacy-read")) continue;
     const n = beforeRules.get(f.ruleId) ?? 0;
     if (n <= 0) return { ok: false, reason: `The fix introduced a new finding (${f.ruleId}).` };
@@ -18994,26 +20586,32 @@ async function fixFile(file, findings, facts, assistant) {
   const declinedSet = new Set(declined.map((d) => d.finding));
   const fixed = findings.filter((f) => !declinedSet.has(f));
   if (content === file.content || !fixed.length) return { ok: false, reason: declined[0]?.reason ?? "The automatic fix made no change.", declined };
+  const fmt = await formatPatched(file, file.content, content, facts);
+  if (!fmt.ok) return { ok: false, reason: `The fix would not pass the repository's format check (${fmt.method}: ${fmt.detail ?? "error"}).` };
+  content = fmt.content;
   const c = await check(file, content, fixed, facts);
   if (!c.ok) return { ok: false, reason: c.reason };
-  return { ok: true, content, changes, notes, migrations, formatChanging, validation: c.validation, assisted, fixed, declined };
+  return { ok: true, content, changes, notes, migrations, formatChanging, validation: { ...c.validation, method: `${c.validation.method}; ${fmt.method}` }, assisted, fixed, declined };
 }
 async function planFixes(scan, opts) {
-  if (!opts.allowPrs) return { prs: [], issues: [] };
+  if (!opts.allowPrs) return { prs: [], issues: [], demoted: [] };
+  const inScope = opts.scope === "all" ? scan.findings : scan.findings.filter((f) => !isAdvisory(f));
+  const minConfidence = opts.minConfidence ?? MIN_PR_CONFIDENCE;
+  const demoted = [];
   const files = new Map(scan.files.map((f) => [f.path, f]));
   const prs = [];
   const issues = /* @__PURE__ */ new Map();
-  const toIssue = (f, reason) => issues.set(f.category, [...issues.get(f.category) ?? [], { finding: f, reason }]);
-  for (const f of scan.findings) {
-    if (f.severity === "info") continue;
+  const toIssue = (f, reason, guide, confidence) => issues.set(f.category, [...issues.get(f.category) ?? [], { finding: f, reason, ...guide?.length ? { guide } : {}, ...confidence != null ? { confidence } : {} }]);
+  for (const f of inScope) {
+    if (f.severity === "info" && f.category !== "pq-inventory") continue;
     if (f.fix.kind === "issue") toIssue(f, f.fix.reason);
   }
-  for (const category of PR_CATEGORIES) {
-    const fixable = scan.findings.filter((f) => f.category === category && f.fix.kind === "codemod");
+  for (const category of opts.scope === "all" ? ALL_CODEMOD_CATEGORIES : PR_CATEGORIES) {
+    const fixable = inScope.filter((f) => f.category === category && f.fix.kind === "codemod");
     if (!fixable.length) continue;
     const byFile = /* @__PURE__ */ new Map();
     for (const f of fixable) byFile.set(f.file, [...byFile.get(f.file) ?? [], f]);
-    const plan = { category, files: [], changes: [], notes: [], findings: [], validations: [], assisted: [], migrations: [], formatChanging: false };
+    const fixed = [];
     for (const [path, fs] of byFile) {
       opts.onFile?.(path);
       const file = files.get(path);
@@ -19029,34 +20627,68 @@ async function planFixes(scan, opts) {
         continue;
       }
       r.declined.forEach((d) => toIssue(d.finding, d.reason));
-      plan.files.push({ path, content: r.content });
-      plan.changes.push(...r.changes);
-      plan.notes.push(...r.notes);
-      plan.migrations.push(...r.migrations);
-      plan.formatChanging ||= r.formatChanging;
-      plan.findings.push(...r.fixed);
-      plan.validations.push({ file: path, v: r.validation });
-      if (r.assisted) plan.assisted.push(path);
+      fixed.push({ path, language: file.language, r });
     }
-    if (plan.files.length) prs.push(plan);
+    if (!fixed.length) continue;
+    const build = (part) => {
+      const plan = { category, files: [], changes: [], notes: [], findings: [], validations: [], assisted: [], migrations: [], formatChanging: false, confidence: 0 };
+      for (const { path, r } of part) {
+        plan.files.push({ path, content: r.content });
+        plan.changes.push(...r.changes);
+        plan.notes.push(...r.notes);
+        plan.migrations.push(...r.migrations);
+        plan.formatChanging ||= r.formatChanging;
+        plan.findings.push(...r.fixed);
+        plan.validations.push({ file: path, v: r.validation });
+        if (r.assisted) plan.assisted.push(path);
+      }
+      const languages = [...new Set(part.map((f) => f.language).filter((l) => !!l))];
+      plan.confidence = fixConfidence(category, { validations: plan.validations, assisted: plan.assisted.length > 0, languages }, opts.measured);
+      return plan;
+    };
+    const issueOnly = opts.scope !== "all" && ISSUE_ONLY.includes(category);
+    const byLanguage = /* @__PURE__ */ new Map();
+    for (const f of fixed) byLanguage.set(f.language ?? "", [...byLanguage.get(f.language ?? "") ?? [], f]);
+    const parts = [...byLanguage.values()].map((part) => ({ part, plan: build(part) }));
+    const passing = issueOnly ? [] : parts.filter((p) => p.plan.confidence >= minConfidence);
+    if (passing.length) prs.push(build(fixed.filter((f) => passing.some((p) => p.part.includes(f)))));
+    for (const { plan } of parts) {
+      if (passing.some((p) => p.plan === plan)) continue;
+      demoted.push({ category, confidence: plan.confidence, findings: plan.findings, changes: plan.changes });
+      const pct = Math.round(plan.confidence * 100);
+      const reason = issueOnly ? ISSUE_ONLY_REASON : plan.confidence === 0 ? "Keytate Fix has no real-world measurement for this kind of fix in this ecosystem yet, so it is offered as a suggested change instead of a pull request." : `This kind of fix succeeded in ${pct}% of measured real-world pull requests, below the ${Math.round(minConfidence * 100)}% bar for opening one automatically. The suggested change passed every check; apply it by hand after review.`;
+      for (const f of plan.findings) toIssue(f, reason, plan.changes.filter((c) => c.file === f.file), issueOnly ? void 0 : plan.confidence);
+    }
   }
-  return { prs, issues: [...issues.entries()].map(([category, items]) => ({ category, items })) };
+  return { prs, issues: [...issues.entries()].map(([category, items]) => ({ category, items })), demoted };
 }
-var PR_CATEGORIES;
+var PR_CATEGORIES, ISSUE_ONLY, ISSUE_ONLY_REASON, ALL_CODEMOD_CATEGORIES, storedChange;
 var init_plan = __esm({
   "src/engine/fixes/plan.ts"() {
     "use strict";
     init_scan();
+    init_scope();
     init_source();
     init_js_ast();
     init_assist_guard();
     init_registry();
+    init_confidence();
+    init_format();
     init_validate();
-    PR_CATEGORIES = ["tls", "pq-kex", "weak-hash", "weak-cipher", "randomness", "jwt", "rsa-key-size"];
+    PR_CATEGORIES = ["pq-key-exchange", "weak-cipher"];
+    ISSUE_ONLY = ["weak-cipher"];
+    ISSUE_ONLY_REASON = "Weak ciphers are reported as an issue, never a pull request: changing a cipher or a cipher-suite list changes stored data or which old clients can still connect, so it needs a person's decision. The suggested change below passed every check; apply it after review.";
+    ALL_CODEMOD_CATEGORIES = ["tls", "pq-key-exchange", "weak-hash", "weak-cipher", "randomness", "jwt", "rsa-key-size"];
+    storedChange = (c) => ({ file: c.file, line: c.line, ...c.label ? { label: c.label } : {} });
   }
 });
 
 // src/engine/fixes/text.ts
+import { createHash as createHash2 } from "node:crypto";
+function markerFingerprints(fps) {
+  const sorted = [...fps].sort();
+  return sorted.length <= MARKER_MAX_FPS ? sorted : [`set${createHash2("sha256").update(sorted.join(",")).digest("hex").slice(0, 32)}`];
+}
 function parseMarker(body) {
   const m = body?.match(/<!-- keytate-fix:category=([\w-]+) fingerprints=([\w,]*) -->/);
   return m ? { category: m[1], fingerprints: m[2].split(",").filter(Boolean) } : null;
@@ -19095,37 +20727,50 @@ function prBody(opts) {
   const changes = opts.changes.map((c) => ({ ...c, before: maskBlock(c.before), after: maskBlock(c.after) }));
   const single = changes.filter((c) => !c.before.includes("\n") && !c.after.includes("\n"));
   const multi = changes.filter((c) => c.before.includes("\n") || c.after.includes("\n"));
-  const rows = single.map((c) => `| \`${c.file}\` | ${c.line} | ${c.before ? `\`${esc(c.before)}\`` : "(new line)"} | \`${esc(c.after)}\` |`);
+  const rows = single.map((c) => `| \`${c.file}\` | ${c.line} | ${c.before ? `\`${esc2(c.before)}\`` : "(new line)"} | \`${esc2(c.after)}\` |`);
   const blocks = multi.flatMap((c) => [``, `**\`${c.file}\` line ${c.line}${c.label ? `, ${c.label}` : ""}**`, "```diff", ...c.before ? c.before.split("\n").map((l) => `-${l}`) : [], ...c.after.split("\n").map((l) => `+${l}`), "```"]);
   const migrations = opts.migrations ?? [];
+  const formatChanging = !!(opts.formatChanging || migrations.length);
+  const files = new Set(changes.map((c) => c.file)).size;
   return [
-    ...opts.formatChanging || migrations.length ? migrationSection(migrations) : [`> **Drop-in fix.** This changes configuration or values created from now on. No stored data is read differently, so there is nothing to migrate.`, ``],
-    `## What this fixes`,
-    info.summary,
+    `**${info.line}** ${plural(files, "file")}, ${plural(findings.length, "finding")}.`,
+    ``,
+    ...formatChanging ? migrationSection(migrations) : [`> **Drop-in fix.** Changes configuration or newly created values only. No stored data is read differently, so there is nothing to migrate.`, ``],
+    `## What changed`,
+    ...rows.length ? [`| File | Line | Before | After |`, `| --- | --- | --- | --- |`, ...rows] : [],
+    ...blocks,
+    ``,
+    `## Why it is safe`,
+    ...info.safe.map((x) => `- ${x}`),
+    ...opts.validations.map(({ file, v }) => `- \`${file}\`: ${v.method} ${v.ok ? "passed" : v.unavailable ? "not available, relying on CI" : "failed"}.`),
+    `- Re-scanned: the findings this resolves no longer fire.`,
+    ...opts.confidence != null ? [`- Confidence ${Math.round(opts.confidence * 100)}%: the measured success rate of this kind of fix on real repositories. Keytate Fix opens a pull request only at 95% or above.`] : [],
+    ...opts.assisted.length ? [`- ${opts.assisted.map((f) => `\`${f}\``).join(", ")}: no template matched, so Claude drafted the rewrite under the constraints above. It was kept only because it passed the same checks and changed no unrelated code.`] : [],
+    ...opts.notes.length ? [``, `## Before you merge`, ...[...new Set(opts.notes)].map((n) => `- ${n}`)] : [],
+    ``,
+    `## How to verify`,
+    ...info.verify.map((v) => `- ${v}`),
+    `- Your CI runs on this PR. Keytate Fix labels it \`keytate-fix: ci-passed\` or \`keytate-fix: ci-failed\` and comments when CI finishes.`,
+    ``,
+    `## How to roll back`,
+    formatChanging ? `Revert this PR before any value is written in the new format. After that, the old code cannot read those values: keep the change and fix forward, using the compatibility path in Data migration.` : `Revert this PR. Nothing else needs undoing: no stored data changes.`,
+    ``,
+    `<details><summary>Details: why this was flagged, and the findings it resolves</summary>`,
+    ``,
+    info.why,
     ``,
     `**Risk:** ${TIER_LABEL[worst(findings)]}, highest risk score ${maxScore}/100${ctx.length ? `, in code that touches ${ctx.join(", ")}` : ""}.`,
     ``,
     `> ${top.detail}`,
     ``,
-    `## What changed`,
-    ...rows.length ? [`| File | Line | Before | After |`, `| --- | --- | --- | --- |`, ...rows] : [],
-    ...blocks,
-    ...opts.notes.length ? [``, `## Before you merge`, ...[...new Set(opts.notes)].map((n) => `- ${n}`)] : [],
-    ``,
-    `## How to verify`,
-    ...info.verify.map((v) => `- ${v}`),
-    `- This repo's CI runs on this PR. Keytate Fix adds a \`keytate-fix: ci-passed\` or \`keytate-fix: ci-failed\` label and a comment when it finishes.`,
-    ``,
-    `## Checked before this PR was opened`,
-    ...opts.validations.map(({ file, v }) => `- \`${file}\`: ${v.method} ${v.ok ? "passed" : v.unavailable ? "not available, relying on CI" : "failed"}`),
-    `- Re-scanned every changed file: the findings below no longer fire.`,
-    ...opts.assisted.length ? [`- ${opts.assisted.map((f) => `\`${f}\``).join(", ")}: the deterministic template did not match, so the rewrite was drafted by Claude under the constraints above and kept only because it passed the same checks plus a check that no unrelated code changed.`] : [],
-    ``,
-    `## Findings resolved`,
     ...findings.map((f) => `- **${f.severity}** ${f.title} (\`${f.file}:${f.line}\`)`),
     ``,
+    `How Keytate Fix measures its fixes: ${ACCURACY_URL}`,
+    ``,
+    `</details>`,
+    ``,
     `---`,
-    `Opened by Keytate Fix. Pull requests are never merged automatically.`,
+    `Opened by Keytate Fix. It never merges a pull request.`,
     MARKER(category, findings.map((f) => f.fingerprint).sort())
   ].join("\n");
 }
@@ -19134,8 +20779,13 @@ function issueTitle(category) {
 }
 function issueBody(opts) {
   const { category, items } = opts;
+  if (category === "pq-inventory") return inventoryBody(opts);
+  const info = CATEGORY[category];
   return [
-    `Keytate Fix found these issues in the **${category}** category but could not fix them safely in a pull request. Each one says why and what to do.`,
+    `**Fix:** ${info.line}`,
+    ``,
+    ...fixGuide(items),
+    `## ${plural(items.length, "finding")}`,
     ``,
     ...items.flatMap(({ finding: f, reason }) => [
       `### ${f.title}`,
@@ -19143,88 +20793,192 @@ function issueBody(opts) {
       ``,
       f.detail,
       ``,
-      `**Why this is not an automatic PR:** ${reason}`,
+      `**Why not a pull request:** ${reason}`,
       ``
     ]),
+    `<details><summary>Why this matters</summary>`,
+    ``,
+    [info.why, ...info.safe].join(" "),
+    ``,
+    `How Keytate Fix measures its fixes: ${ACCURACY_URL}`,
+    ``,
+    `</details>`,
+    ``,
     `---`,
-    `Opened by Keytate Fix. This issue is updated on every scan.`,
+    ISSUE_FOOTER,
     MARKER(`issue-${category}`, items.map((i) => i.finding.fingerprint).sort())
   ].join("\n");
 }
-var CATEGORY, esc, worst, MARKER;
+function fixGuide(items) {
+  const byFile = /* @__PURE__ */ new Map();
+  for (const i of items) for (const c of i.guide ?? []) if (!(byFile.get(c.file) ?? []).some((x) => x.line === c.line && x.after === c.after)) byFile.set(c.file, [...byFile.get(c.file) ?? [], c]);
+  if (!byFile.size) return [];
+  const conf = items.find((i) => i.confidence != null)?.confidence;
+  const out = [`## Fix guide`, ``, `Checked (parse${conf != null ? `, confidence ${Math.round(conf * 100)}%` : ""}) but not opened as a pull request. Apply by hand after review.`, ``];
+  for (const [file, changes] of byFile) {
+    out.push(`**\`${file}\`**`, ``, "```diff");
+    for (const c of changes) {
+      if (c.label) out.push(`# ${c.label}`);
+      for (const l of maskBlock(c.before).split("\n").filter((x) => x !== "")) out.push(`- ${l}`);
+      for (const l of maskBlock(c.after).split("\n").filter((x) => x !== "")) out.push(`+ ${l}`);
+    }
+    out.push("```", ``);
+  }
+  return out;
+}
+function inventoryBody(opts) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const i of opts.items) {
+    const use = String(i.finding.data?.pqUse ?? "key-generation");
+    groups.set(use, [...groups.get(use) ?? [], i]);
+  }
+  const order = ["key-exchange", "key-transport", "signature", "key-generation", "certificate"];
+  const info = CATEGORY["pq-inventory"];
+  const out = [
+    `**Fix:** ${info.line}`,
+    ``,
+    `${info.why} Nothing here is broken today. These are the places a large quantum computer would break. Data protected by key exchange or encryption can be recorded now and decrypted later, so those go first. TLS key exchange settings are handled separately (the **pq-key-exchange** pull request or issue).`,
+    ``,
+    `| Use | Count |`,
+    `| --- | --- |`,
+    ...order.filter((u) => groups.has(u)).map((u) => `| ${pqUseLabel(u)} | ${groups.get(u).length} |`),
+    ``
+  ];
+  const marker = MARKER(`issue-pq-inventory`, opts.items.map((i) => i.finding.fingerprint).sort());
+  let budget = BODY_LIMIT - marker.length - out.join("\n").length - 500;
+  let rows = 0;
+  for (const use of order) {
+    const items = groups.get(use);
+    if (!items) continue;
+    const f0 = items[0].finding;
+    out.push(`### ${pqUseLabel(use)}`, ``, `**Post-quantum path:** ${items[0].reason}${f0.data?.pqStandard ? ` (${f0.data.pqStandard})` : ""}`, ``, `| Where | What | Algorithm |`, `| --- | --- | --- |`);
+    budget -= out.slice(-6).join("\n").length;
+    for (const { finding: f } of items) {
+      const row2 = `| [\`${esc2(f.file)}:${f.line}\`](${opts.repoUrl}/blob/${opts.sha}/${f.file}#L${f.line}) | ${esc2(f.title)} | ${esc2(f.asset?.name ?? "")} |`;
+      if (rows >= INVENTORY_MAX_ROWS || row2.length + 1 > budget) break;
+      budget -= row2.length + 1;
+      rows++;
+      out.push(row2);
+    }
+    out.push(``);
+  }
+  if (opts.items.length > rows) out.push(`${opts.items.length - rows} more uses are listed in the CBOM (\`cbom.json\`).`, ``);
+  out.push(`---`, ISSUE_FOOTER, marker);
+  return out.join("\n");
+}
+var TEXT, CATEGORY, ACCURACY_URL, esc2, worst, MARKER_MAX_FPS, MARKER, plural, ISSUE_FOOTER, INVENTORY_MAX_ROWS, BODY_LIMIT;
 var init_text = __esm({
   "src/engine/fixes/text.ts"() {
     "use strict";
     init_types();
     init_source();
-    CATEGORY = {
+    init_pq();
+    TEXT = {
       tls: {
-        title: "Require TLS 1.2+ and drop weak cipher suites",
+        title: "Require TLS 1.2 or later",
         short: "Require TLS 1.2 or later",
-        blurb: "Old TLS versions and weak cipher suites were allowed. This raises the floor to TLS 1.2 with modern suites.",
-        summary: "TLS settings in this repo allowed protocol versions or cipher suites with known practical attacks. This PR raises the floor to TLS 1.2 and keeps only modern AEAD suites.",
+        blurb: "Old TLS versions or disabled certificate checks. Weak cipher-suite lists are reported under weak ciphers.",
+        line: "Raises the minimum TLS version to 1.2.",
+        why: "TLS settings in this repo allowed protocol versions with known practical attacks.",
+        safe: ["Clients on TLS 1.2 or later connect as before."],
         verify: ["Deploy to staging and connect with a current browser.", "`openssl s_client -connect HOST:443 -tls1_1` should now fail, and `-tls1_2` should succeed.", "Run the free check at https://keytate.com against the staging hostname."]
       },
-      "pq-kex": {
-        title: "Turn on hybrid post-quantum key exchange (X25519MLKEM768)",
+      "pq-key-exchange": {
+        title: "Turn on hybrid post-quantum key exchange (ML-KEM-768)",
         short: "Turn on post-quantum key exchange",
-        blurb: "Key exchange was pinned to classical curves. This lets the hybrid X25519MLKEM768 group negotiate.",
-        summary: "The TLS key exchange was pinned to classical curves only. Traffic recorded today can be decrypted once a large quantum computer exists. This PR lets the hybrid ML-KEM group negotiate wherever the platform supports it, keeping classical curves as a fallback.",
-        verify: ["Deploy to staging, then run `openssl s_client -connect HOST:443 -groups X25519MLKEM768` with OpenSSL 3.5+; the handshake should complete.", "Chrome and Firefox show X25519MLKEM768 under Security > Connection in DevTools.", "Run the free check at https://keytate.com against the staging hostname."]
+        blurb: "Key exchange was pinned to classical curves. A hybrid ML-KEM-768 group is now offered first; every classical group stays.",
+        line: "Offers a hybrid post-quantum group (ML-KEM-768) first in each pinned TLS key exchange list. Every existing group stays.",
+        why: "The TLS key exchange was pinned to classical groups only, so traffic recorded today can be decrypted once a large quantum computer exists.",
+        safe: [
+          "Every existing group stays, in the same order, so clients without post-quantum support negotiate exactly as before.",
+          "The new group is X25519MLKEM768 (ML-KEM-768 with X25519), or SecP256r1MLKEM768 (with P-256) where the list holds only NIST curves, so it stays within NIST curves.",
+          "Opened only because this repo declares a runtime that supports the hybrid group."
+        ],
+        verify: ["Deploy to staging, then run `openssl s_client -connect HOST:443 -groups X25519MLKEM768` (or `-groups SecP256r1MLKEM768` for a NIST-only list) with OpenSSL 3.5+. The handshake should complete.", "`openssl s_client -connect HOST:443 -groups X25519` (or `-groups P-256`) should still complete (classical fallback).", "Chrome and Firefox show X25519MLKEM768 under Security > Connection in DevTools.", "Run the free check at https://keytate.com against the staging hostname."]
       },
       "weak-hash": {
         title: "Replace MD5 and SHA-1 used for security with SHA-256",
         short: "Replace MD5 and SHA-1",
         blurb: "Signatures move to SHA-256 with a v2: prefix. Old signatures keep verifying.",
-        summary: "MD5 and SHA-1 have practical collision attacks. Where this code both creates and checks a signature or digest, new values switch to SHA-256 with a v2: prefix and old values keep verifying through the legacy check. Fresh tokens built from time or randomness simply switch to SHA-256. Digests that are looked up elsewhere are left alone and opened as an issue.",
+        line: "New signatures and digests use SHA-256 with a v2: prefix. Old values keep verifying.",
+        why: "MD5 and SHA-1 have practical collision attacks.",
+        safe: [
+          "Where this code both creates and checks a signature or digest, old values keep verifying through the legacy check.",
+          "Fresh tokens built from time or randomness switch to SHA-256.",
+          "Digests looked up elsewhere are left alone and opened as an issue."
+        ],
         verify: ["Run the test suite.", "Create and verify one token or signature end to end in staging.", "Check that nothing stores digests in a fixed-width column sized for the old length."]
       },
       "weak-cipher": {
-        title: "Move legacy encryption to AES-GCM",
-        short: "Move encryption to AES-GCM",
-        blurb: "New writes use AES-GCM with a version marker. Old values still decrypt through the legacy path.",
-        summary: "Encryption here used ECB mode, a retired cipher, or Node's crypto.createCipher (no IV, MD5 key derivation, removed in Node 22). New writes use AES-GCM with a random IV and an authentication tag, marked with a version prefix; reads detect the version and fall back to an unchanged copy of the old decrypt code for existing data. Node's createCipher helpers also move to a 256-bit derived key; elsewhere the existing AES key is kept.",
-        verify: ["Run the test suite: round-trip encryption should pass.", 'Follow the checks in "Data migration" above with a value stored before this change.']
+        title: "Replace weak ciphers and TLS cipher suites",
+        short: "Replace weak ciphers",
+        blurb: "Legacy ciphers, ECB, and TLS cipher lists with RC4, 3DES, NULL, export or only CBC suites. Reported as an issue with a checked suggested change, never a pull request.",
+        line: "Replace ECB and retired ciphers with AES-GCM, and weak TLS cipher-suite lists with the Mozilla intermediate list.",
+        why: "Encryption here used ECB mode, a retired cipher (DES, 3DES, RC4, Blowfish), Node's crypto.createCipher, or a TLS cipher-suite list that enables RC4, 3DES, NULL, export-grade or only CBC suites.",
+        safe: [
+          "Where a checked change exists it is attached: AES-GCM with a version marker and a legacy read path for stored data, or the Mozilla intermediate suite list for TLS.",
+          "Weak ciphers are always an issue, never a pull request, because the change affects stored data or which old clients can connect."
+        ],
+        verify: ["Run the test suite: round-trip encryption should pass.", 'Follow the checks in "Data migration" with a value stored before the change.', "For a cipher-suite list, `openssl s_client -connect HOST:443 -cipher DES-CBC3-SHA -tls1_2` should fail after the change, and a current browser should still connect."]
       },
       randomness: {
         title: "Generate tokens with a cryptographically secure RNG",
         short: "Use a secure random generator",
         blurb: "Tokens came from a predictable generator. They now come from the operating system.",
-        summary: "Tokens and secrets were built from a predictable random number generator. This PR draws them from the operating system's secure generator instead.",
+        line: "Tokens and secrets now come from the operating system's secure random generator.",
+        why: "Tokens and secrets were built from a predictable random number generator.",
+        safe: ["Only values generated from now on change."],
         verify: ["Run the test suite.", "Generate a token in staging and check its length against any validators or column sizes."]
       },
       jwt: {
         title: "Pin JWT algorithms and reject alg none",
         short: "Pin the JWT algorithm",
         blurb: "Verification trusted the algorithm in the token header. It now accepts only the one the app signs with.",
-        summary: "JWT verification trusted the algorithm named in the token header, or accepted unsigned tokens. This PR pins the one algorithm the app signs with.",
+        line: "JWT verification now accepts only the one algorithm the app signs with.",
+        why: "JWT verification trusted the algorithm named in the token header, or accepted unsigned tokens.",
+        safe: ["Tokens signed by the app keep verifying. Tokens with another algorithm or alg none are rejected."],
         verify: ["Run the test suite.", "Log in on staging and call an authenticated endpoint.", "A token re-signed with alg none or a different algorithm should now be rejected."]
       },
       "rsa-key-size": {
         title: "Generate RSA keys at 3072 bits",
         short: "Generate 3072-bit RSA keys",
         blurb: "New keys were under 2048 bits. New keys are now 3072 bits; existing keys are untouched.",
-        summary: "New RSA keys were generated below 2048 bits, under every current standard. This PR raises newly generated keys to 3072 bits (NIST's 128-bit security level). Existing keys are never touched; rotate them alongside the new ones.",
+        line: "Newly generated RSA keys are 3072 bits (NIST's 128-bit security level).",
+        why: "New RSA keys were generated below 2048 bits, under every current standard.",
+        safe: ["Existing keys are never touched. Rotate them alongside the new ones."],
         verify: ["Run the test suite.", "Rotate any keys already issued at the old size."]
       },
-      asymmetric: {
-        title: "Quantum-vulnerable asymmetric cryptography",
-        short: "Quantum-vulnerable keys",
-        blurb: "RSA and elliptic-curve inventory.",
-        summary: "RSA and elliptic-curve inventory.",
+      "pq-inventory": {
+        title: "Post-quantum inventory: RSA and elliptic-curve key exchange and signatures",
+        short: "Post-quantum inventory",
+        blurb: "Every RSA, ECDH, ECDSA and EdDSA use, with the post-quantum path for each.",
+        line: "Plan each classical public-key use below onto its post-quantum replacement: ML-KEM (FIPS 203) for key exchange and encryption, ML-DSA (FIPS 204) for signatures.",
+        why: "Every classical public-key use in this repo, grouped by what it does. The same list is in the CBOM.",
+        safe: ["Nothing here is broken today."],
         verify: []
       },
       dependency: {
         title: "Crypto libraries with known issues",
         short: "Crypto libraries with known issues",
         blurb: "Lockfiles pin crypto libraries with published issues.",
-        summary: "Lockfiles pin cryptography libraries with published vulnerabilities or no post-quantum path.",
+        line: "Upgrade or replace the crypto libraries listed below.",
+        why: "Lockfiles pin cryptography libraries with published vulnerabilities or no post-quantum path.",
+        safe: [],
         verify: []
       }
     };
-    esc = (s) => s.replace(/\|/g, "\\|").replace(/`/g, "'").slice(0, 160);
+    CATEGORY = Object.fromEntries(
+      Object.entries(TEXT).map(([k, t]) => [k, { ...t, summary: [t.why, t.line, ...t.safe].join(" ") }])
+    );
+    ACCURACY_URL = "https://keytate.com/fix/accuracy";
+    esc2 = (s) => s.replace(/\|/g, "\\|").replace(/`/g, "'").slice(0, 160);
     worst = (fs) => TIERS.find((t) => fs.some((f) => f.tier === t));
-    MARKER = (category, fps) => `<!-- keytate-fix:category=${category} fingerprints=${fps.join(",")} -->`;
+    MARKER_MAX_FPS = 1e3;
+    MARKER = (category, fps) => `<!-- keytate-fix:category=${category} fingerprints=${markerFingerprints(fps).join(",")} -->`;
+    plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    ISSUE_FOOTER = "Opened by Keytate Fix, which tracks post-quantum readiness: TLS key exchange, the RSA and elliptic-curve inventory, and broken ciphers. Updated on every scan.";
+    INVENTORY_MAX_ROWS = 150;
+    BODY_LIMIT = 6e4;
   }
 });
 
@@ -19245,7 +20999,8 @@ var init_rubric = __esm({
       /** Each additional category with broken or exposed findings takes one letter off. */
       floor: "D",
       meaning: {
-        A: "Meets current NIST and NSA guidance for everything this scan checks.",
+        // Not CNSA 2.0: ML-KEM-768 hybrids are not CNSA 2.0 compliant (CNSA 2.0 asks for ML-KEM-1024).
+        A: "Meets current NIST guidance and the NSA's December 2026 advisory for everything this scan checks.",
         B: "No broken cryptography. Post-quantum key exchange is switched off somewhere it could be on.",
         C: "Weaknesses in how cryptography is used. Not broken outright, but findable.",
         D: "Cryptography in this repo is broken today.",
@@ -19287,8 +21042,9 @@ var init_grade = __esm({
     "use strict";
     init_rubric();
     init_tokens();
+    init_scope();
     init_types();
-    graded = (f) => f.severity !== "info" && !(f.tier === "quantum" && f.category === "asymmetric");
+    graded = (f) => !isAdvisory(f) && f.severity !== "info" && !(f.tier === "quantum" && f.category === "pq-inventory");
   }
 });
 
@@ -19440,7 +21196,7 @@ var init_isolate = __esm({
 
 // src/github/extract.ts
 import { mkdir, open } from "node:fs/promises";
-import { dirname as dirname2, posix as posix3, resolve, sep as sep2 } from "node:path";
+import { dirname as dirname2, posix as posix6, resolve, sep as sep2 } from "node:path";
 import { createGunzip } from "node:zlib";
 function cstring(buf, start, len) {
   const end = buf.indexOf(0, start);
@@ -19476,7 +21232,7 @@ function safeRelative(name, stripComponents = 1) {
   if (parts.some((p) => p === "..")) return null;
   const rest = parts.slice(stripComponents);
   if (!rest.length) return null;
-  const rel = posix3.normalize(rest.join("/"));
+  const rel = posix6.normalize(rest.join("/"));
   return rel.startsWith("../") || rel === ".." ? null : rel;
 }
 async function extractTarGz(source, dest, keep, opts = {}) {
@@ -19638,7 +21394,24 @@ var init_extract = __esm({
 });
 
 // src/github/ops.ts
-import { posix as posix4 } from "node:path";
+var ops_exports = {};
+__export(ops_exports, {
+  CI_LABELS: () => CI_LABELS,
+  LABEL: () => LABEL,
+  MAX_TARBALL_BYTES: () => MAX_TARBALL_BYTES,
+  branchSha: () => branchSha,
+  ciStatus: () => ciStatus,
+  commitFiles: () => commitFiles,
+  downloadTree: () => downloadTree,
+  getRepo: () => getRepo,
+  limitBytes: () => limitBytes,
+  openActions: () => openActions,
+  reportCi: () => reportCi,
+  setCiLabel: () => setCiLabel,
+  syncIssues: () => syncIssues,
+  upsertPr: () => upsertPr
+});
+import { posix as posix7 } from "node:path";
 import { Readable, Transform } from "node:stream";
 async function branchSha(gh, full, branch) {
   const r = await gh.get(`/repos/${full}/git/ref/heads/${encodeURIComponent(branch)}`);
@@ -19661,7 +21434,7 @@ async function downloadTree(gh, full, sha, dest, signal) {
 }
 async function modes(gh, full, sha, paths) {
   const out = /* @__PURE__ */ new Map();
-  for (const dir of new Set(paths.map((p) => posix4.dirname(p)))) {
+  for (const dir of new Set(paths.map((p) => posix7.dirname(p)))) {
     const treeish = dir === "." ? sha : `${sha}:${dir}`;
     try {
       const t = await gh.get(`/repos/${full}/git/trees/${encodeURIComponent(treeish)}`);
@@ -19742,7 +21515,7 @@ async function syncIssues(gh, repo, sha, plans) {
     const found = existing.find((i) => i.title === title);
     const fps = plan.items.map((i) => i.finding.fingerprint).sort();
     if (found) {
-      if (sameSet(parseMarker(found.body)?.fingerprints ?? [], fps)) {
+      if (sameSet(parseMarker(found.body)?.fingerprints ?? [], markerFingerprints(fps))) {
         out.push({ category: plan.category, action: "unchanged", number: found.number, url: found.html_url });
         continue;
       }
@@ -19755,11 +21528,27 @@ async function syncIssues(gh, repo, sha, plans) {
   }
   for (const i of existing) {
     if (wanted.has(i.title) || !parseMarker(i.body)?.category.startsWith("issue-")) continue;
+    if (isAdvisory({ category: parseMarker(i.body).category.replace(/^issue-/, "") })) continue;
     await gh.post(`/repos/${full}/issues/${i.number}/comments`, { body: "Keytate Fix no longer finds these issues on the default branch. Closing." });
     await gh.patch(`/repos/${full}/issues/${i.number}`, { state: "closed", state_reason: "completed" });
     out.push({ category: parseMarker(i.body).category.replace(/^issue-/, ""), action: "closed", number: i.number, url: i.html_url });
   }
   return out;
+}
+async function ciStatus(gh, full, sha) {
+  const runs = await gh.paginate(`/repos/${full}/commits/${sha}/check-runs`, "check_runs");
+  const status = await gh.get(`/repos/${full}/commits/${sha}/status`);
+  const total = runs.length + status.total_count;
+  if (total === 0) {
+    const suites = await gh.get(`/repos/${full}/commits/${sha}/check-suites?app_id=15368`).catch(() => null);
+    if (suites?.check_suites.some((s) => s.app?.slug === "github-actions" && s.status !== "completed")) return { state: "pending", failing: [], total };
+    return { state: "none", failing: [], total };
+  }
+  const BAD = /* @__PURE__ */ new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"]);
+  const failing2 = [...runs.filter((r) => r.status === "completed" && BAD.has(r.conclusion ?? "")).map((r) => r.name), ...status.statuses.filter((s) => s.state === "failure" || s.state === "error").map((s) => s.context)];
+  const pending = runs.some((r) => r.status !== "completed") || status.statuses.some((s) => s.state === "pending");
+  if (pending) return { state: "pending", failing: failing2, total };
+  return { state: failing2.length ? "failed" : "passed", failing: failing2, total };
 }
 async function setCiLabel(gh, full, number, state) {
   for (const [k, label] of Object.entries(CI_LABELS)) {
@@ -19768,12 +21557,26 @@ async function setCiLabel(gh, full, number, state) {
   }
   if (state) await gh.post(`/repos/${full}/issues/${number}/labels`, { labels: [CI_LABELS[state]] });
 }
+async function reportCi(gh, full, number, ci) {
+  await setCiLabel(gh, full, number, ci.state);
+  const text = ci.state === "passed" ? `CI passed on this change (${ci.total} check${ci.total === 1 ? "" : "s"}). Review the "Before you merge" notes, then merge when ready. Keytate Fix never merges on its own.` : ci.state === "failed" ? `CI failed on this change: ${ci.failing.map((f) => `\`${f}\``).join(", ")}. Check the failing jobs before merging. What changed is in the PR description.` : "No CI checks reported on this commit within an hour. Run your tests locally before merging.";
+  await gh.post(`/repos/${full}/issues/${number}/comments`, { body: `**Keytate Fix CI result:** ${text}` });
+}
+async function openActions(gh, full) {
+  const items = await gh.paginate(`/repos/${full}/issues?state=open&labels=${encodeURIComponent(LABEL)}`);
+  return items.flatMap((i) => {
+    const m = parseMarker(i.body);
+    if (!m) return [];
+    return [{ kind: i.pull_request ? "pr" : "issue", number: i.number, url: i.html_url, state: "open", category: m.category.replace(/^issue-/, ""), fingerprints: m.fingerprints }];
+  });
+}
 var LABEL, CI_LABELS, MAX_TARBALL_BYTES, TRAILER, getRepo, sameSet;
 var init_ops = __esm({
   "src/github/ops.ts"() {
     "use strict";
     init_extract();
     init_files();
+    init_scope();
     init_text();
     init_client();
     LABEL = "keytate-fix";
@@ -19791,9 +21594,9 @@ __export(pipeline_exports, {
   MAX_REPO_KB: () => MAX_REPO_KB,
   runRepo: () => runRepo
 });
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join as join2 } from "node:path";
+import { mkdtemp as mkdtemp2, rm as rm2 } from "node:fs/promises";
+import { tmpdir as tmpdir2 } from "node:os";
+import { join as join3 } from "node:path";
 async function runRepo(opts) {
   const log = opts.log ?? (() => {
   });
@@ -19801,9 +21604,9 @@ async function runRepo(opts) {
   if (repo.archived) throw new Error("repository is archived");
   if (repo.size > MAX_REPO_KB) throw new Error(`repository is ${Math.round(repo.size / 1024)} MB; the limit is ${MAX_REPO_KB / 1024} MB`);
   const sha = await branchSha(opts.gh, repo.full_name, repo.default_branch);
-  const root = await mkdtemp(join2(tmpdir(), "kf-"));
+  const root = await mkdtemp2(join3(tmpdir2(), "kf-"));
   try {
-    const dir = join2(root, "src");
+    const dir = join3(root, "src");
     const extracted = await downloadTree(opts.gh, repo.full_name, sha, dir, opts.signal);
     log("download.done", { repo: repo.id, files: extracted.files, bytes: extracted.written, skipped_links: extracted.skipped.links, skipped_unsafe: extracted.skipped.unsafe });
     if (opts.signal?.aborted) throw new Error("job deadline reached");
@@ -19813,7 +21616,8 @@ async function runRepo(opts) {
     })() : await runEngine({ dir, allowFixes: opts.allowFixes, assist: Boolean(opts.assist) }, { signal: opts.signal, timeoutMs: opts.engineTimeoutMs });
     const scan = engine.scan;
     const grade = gradeRepo(scan.findings);
-    const cbom = buildCbom({ repo: repo.full_name, commit: sha, findings: scan.findings, dependencies: scan.facts.dependencies });
+    const advisory = opts.advisory ? scan.advisory ?? [] : [];
+    const cbom = buildCbom({ repo: repo.full_name, commit: sha, findings: scan.findings, dependencies: scan.facts.dependencies, nonProduction: scan.nonProduction, ...opts.advisory ? { advisory } : {} });
     log("scan.done", { repo: repo.id, findings: scan.findings.length, files: scan.filesScanned, grade: grade.grade });
     const prs = [];
     let issues = [];
@@ -19823,7 +21627,7 @@ async function runRepo(opts) {
       for (const p of plan.prs) {
         try {
           const r = await upsertPr(opts.gh, repo, sha, p);
-          prs.push({ ...r, detail: prDetail(p) });
+          prs.push({ ...r, detail: prDetail(p), ecosystems: [...new Set(p.findings.map((f) => f.language))].sort() });
           log("pr", { repo: repo.id, category: p.category, action: r.action, number: r.number ?? 0 });
         } catch (e) {
           fixErrors.push(`${p.category}: ${e.message}`);
@@ -19836,9 +21640,9 @@ async function runRepo(opts) {
         fixErrors.push(`issues: ${e.message}`);
       }
     }
-    return { repo, sha, findings: scan.findings, grade, cbom, filesScanned: scan.filesScanned, prs, issues, fixErrors };
+    return { repo, sha, findings: scan.findings, advisory, grade, cbom, filesScanned: scan.filesScanned, prs, issues, fixErrors };
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm2(root, { recursive: true, force: true });
   }
 }
 var MAX_REPO_KB;
@@ -19860,19 +21664,795 @@ init_cbom();
 init_plan();
 init_text();
 init_grade();
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname as dirname3, join as join4, resolve as resolve2 } from "node:path";
+
+// src/engine/pdf.ts
+var FONT_RES = { regular: "F1", bold: "F2", mono: "F3" };
+var FONT_NAME = { regular: "Helvetica", bold: "Helvetica-Bold", mono: "Courier" };
+var HELVETICA = [
+  278,
+  278,
+  355,
+  556,
+  556,
+  889,
+  667,
+  191,
+  333,
+  333,
+  389,
+  584,
+  278,
+  333,
+  278,
+  278,
+  556,
+  556,
+  556,
+  556,
+  556,
+  556,
+  556,
+  556,
+  556,
+  556,
+  278,
+  278,
+  584,
+  584,
+  584,
+  556,
+  1015,
+  667,
+  667,
+  722,
+  722,
+  667,
+  611,
+  778,
+  722,
+  278,
+  500,
+  667,
+  556,
+  833,
+  722,
+  778,
+  667,
+  778,
+  722,
+  667,
+  611,
+  722,
+  667,
+  944,
+  667,
+  667,
+  611,
+  278,
+  278,
+  278,
+  469,
+  556,
+  333,
+  556,
+  556,
+  500,
+  556,
+  556,
+  278,
+  556,
+  556,
+  222,
+  222,
+  500,
+  222,
+  833,
+  556,
+  556,
+  556,
+  556,
+  333,
+  500,
+  278,
+  556,
+  500,
+  722,
+  500,
+  500,
+  500,
+  334,
+  260,
+  334,
+  584
+];
+var HELVETICA_BOLD = [
+  278,
+  333,
+  474,
+  556,
+  556,
+  889,
+  722,
+  238,
+  333,
+  333,
+  389,
+  584,
+  278,
+  333,
+  278,
+  278,
+  556,
+  556,
+  556,
+  556,
+  556,
+  556,
+  556,
+  556,
+  556,
+  556,
+  333,
+  333,
+  584,
+  584,
+  584,
+  611,
+  975,
+  722,
+  722,
+  722,
+  722,
+  667,
+  611,
+  778,
+  722,
+  278,
+  556,
+  722,
+  611,
+  833,
+  722,
+  778,
+  667,
+  778,
+  722,
+  667,
+  611,
+  722,
+  667,
+  944,
+  667,
+  667,
+  611,
+  333,
+  278,
+  333,
+  584,
+  556,
+  333,
+  556,
+  611,
+  556,
+  611,
+  556,
+  333,
+  611,
+  611,
+  278,
+  278,
+  556,
+  278,
+  889,
+  611,
+  611,
+  611,
+  611,
+  389,
+  556,
+  333,
+  611,
+  556,
+  778,
+  556,
+  556,
+  500,
+  389,
+  280,
+  389,
+  584
+];
+var WIN_ANSI = { "\u20AC": 128, "\u201A": 130, "\u201E": 132, "\u2026": 133, "\u2018": 145, "\u2019": 146, "\u201C": 147, "\u201D": 148, "\u2022": 149, "\u2013": 150, "\u2014": 151, "\u2122": 153 };
+var REPLACE = { "\u2192": "->", "\u2190": "<-", "\u2265": ">=", "\u2264": "<=", "\u2713": "yes", "\u2717": "no" };
+function winAnsi(text) {
+  const out = [];
+  for (const ch of text) {
+    const r = REPLACE[ch];
+    if (r) out.push(...[...r].map((c) => c.charCodeAt(0)));
+    else if (WIN_ANSI[ch] != null) out.push(WIN_ANSI[ch]);
+    else {
+      const c = ch.codePointAt(0);
+      out.push(c === 9 ? 32 : c >= 32 && c < 127 || c >= 160 && c <= 255 ? c : 63);
+    }
+  }
+  return out;
+}
+function textWidth(text, font, size) {
+  if (font === "mono") return winAnsi(text).length * 600 * (size / 1e3);
+  const table2 = font === "bold" ? HELVETICA_BOLD : HELVETICA;
+  let w = 0;
+  for (const b of winAnsi(text)) w += b >= 32 && b <= 126 ? table2[b - 32] : 556;
+  return w * (size / 1e3);
+}
+function wrap(text, font, size, max) {
+  const lines7 = [];
+  for (const para of text.split("\n")) {
+    let line = "";
+    for (const word of para.split(/ +/)) {
+      const cand = line ? `${line} ${word}` : word;
+      if (textWidth(cand, font, size) <= max) {
+        line = cand;
+        continue;
+      }
+      if (line) lines7.push(line);
+      line = "";
+      let rest = word;
+      while (textWidth(rest, font, size) > max) {
+        let cut = rest.length;
+        while (cut > 1 && textWidth(rest.slice(0, cut), font, size) > max) cut--;
+        const slash = rest.lastIndexOf("/", cut - 1);
+        if (slash > 0 && slash >= cut / 2) cut = slash + 1;
+        lines7.push(rest.slice(0, cut));
+        rest = rest.slice(cut);
+      }
+      line = rest;
+    }
+    lines7.push(line);
+  }
+  return lines7;
+}
+function pdfString(text) {
+  let s = "(";
+  for (const b of winAnsi(text)) {
+    if (b === 40 || b === 41 || b === 92) s += `\\${String.fromCharCode(b)}`;
+    else if (b < 32 || b > 126) s += `\\${b.toString(8).padStart(3, "0")}`;
+    else s += String.fromCharCode(b);
+  }
+  return `${s})`;
+}
+var num = (n) => (Math.round(n * 100) / 100).toString();
+var PdfDoc = class {
+  width;
+  height;
+  pages = [];
+  constructor(opts) {
+    this.width = opts.width;
+    this.height = opts.height;
+  }
+  get pageCount() {
+    return this.pages.length;
+  }
+  addPage() {
+    this.pages.push([]);
+    return this.pages.length - 1;
+  }
+  ops(page) {
+    if (!this.pages.length) this.addPage();
+    return this.pages[page ?? this.pages.length - 1];
+  }
+  text(x, y, text, opts = {}) {
+    const font = opts.font ?? "regular";
+    this.ops(opts.page).push(`BT ${num(opts.gray ?? 0)} g /${FONT_RES[font]} ${num(opts.size ?? 10)} Tf ${num(x)} ${num(y)} Td ${pdfString(text)} Tj ET`);
+  }
+  /** Filled rectangle, `gray` 0 (black) to 1 (white). */
+  rect(x, y, w, h, gray, page) {
+    this.ops(page).push(`${num(gray)} g ${num(x)} ${num(y)} ${num(w)} ${num(h)} re f`);
+  }
+  line(x1, y1, x2, y2, opts = {}) {
+    this.ops(opts.page).push(`${num(opts.gray ?? 0)} G ${num(opts.width ?? 0.5)} w ${num(x1)} ${num(y1)} m ${num(x2)} ${num(y2)} l S`);
+  }
+  /** The finished file. `date` sets CreationDate, so the same input gives the same bytes. */
+  bytes(info) {
+    const objects = [];
+    const add2 = (body) => objects.push(body) - 1 + 1;
+    const d = info.date.toISOString().replace(/[-:T]/g, "").slice(0, 14);
+    const catalog = add2("");
+    const pagesObj = add2("");
+    const fonts = ["regular", "bold", "mono"].map((f) => add2(`<< /Type /Font /Subtype /Type1 /BaseFont /${FONT_NAME[f]} /Encoding /WinAnsiEncoding >>`));
+    const resources = `<< /Font << ${["regular", "bold", "mono"].map((f, i) => `/${FONT_RES[f]} ${fonts[i]} 0 R`).join(" ")} >> >>`;
+    const kids = [];
+    for (const ops of this.pages.length ? this.pages : [[]]) {
+      const stream = ops.join("\n");
+      const content = add2(`<< /Length ${Buffer.byteLength(stream, "latin1")} >>
+stream
+${stream}
+endstream`);
+      kids.push(add2(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 ${num(this.width)} ${num(this.height)}] /Resources ${resources} /Contents ${content} 0 R >>`));
+    }
+    objects[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R >>`;
+    objects[pagesObj - 1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(" ")}] /Count ${kids.length} >>`;
+    const infoObj = add2(
+      `<< /Title ${pdfString(info.title)} /Producer (Keytate Fix) /Creator (Keytate Fix)${info.author ? ` /Author ${pdfString(info.author)}` : ""}${info.subject ? ` /Subject ${pdfString(info.subject)}` : ""} /CreationDate (D:${d}Z) >>`
+    );
+    let out = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
+    const offsets = [];
+    objects.forEach((body, i) => {
+      offsets.push(Buffer.byteLength(out, "latin1"));
+      out += `${i + 1} 0 obj
+${body}
+endobj
+`;
+    });
+    const xref = Buffer.byteLength(out, "latin1");
+    out += `xref
+0 ${objects.length + 1}
+0000000000 65535 f 
+${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n 
+`).join("")}`;
+    out += `trailer
+<< /Size ${objects.length + 1} /Root ${catalog} 0 R /Info ${infoObj} 0 R >>
+startxref
+${xref}
+%%EOF
+`;
+    return new Uint8Array(Buffer.from(out, "latin1"));
+  }
+};
+
+// src/engine/reports.ts
+init_pq();
+var REPORT_KINDS = ["pci-dss", "cnsa-2"];
+var isReportKind = (k) => k === "pci-dss" || k === "cnsa-2";
+var REPORT_INFO = {
+  "pci-dss": {
+    title: "PCI DSS 12.3.3 cryptographic inventory",
+    short: "PCI DSS 12.3.3",
+    file: "pci-dss-12.3.3-inventory",
+    standard: "PCI DSS v4.0.1, Requirement 12.3.3"
+  },
+  "cnsa-2": {
+    title: "CNSA 2.0 post-quantum readiness",
+    short: "CNSA 2.0",
+    file: "cnsa-2.0-readiness",
+    standard: "NSA Commercial National Security Algorithm Suite 2.0"
+  }
+};
+function family(c) {
+  const name = c.name ?? "";
+  const cp = c.cryptoProperties ?? {};
+  const prim = cp.algorithmProperties?.primitive;
+  if (cp.assetType === "related-crypto-material") return "cert";
+  if (cp.assetType === "protocol") {
+    if (/^TLS key exchange/i.test(name)) return "tls-groups";
+    if (/^TLS cipher suite/i.test(name)) return "tls-suites";
+    return "tls-version";
+  }
+  if (/^JWT/.test(name)) return prim === "signature" ? "jwt-asym" : "jwt-hmac";
+  switch (prim) {
+    case "key-agree":
+      return "kex";
+    case "kem":
+      return (cp.algorithmProperties?.nistQuantumSecurityLevel ?? 0) > 0 ? "kem-hybrid" : "kex";
+    case "signature":
+      return "sig";
+    case "pke":
+      return "pke";
+    case "block-cipher":
+    case "stream-cipher":
+    case "ae":
+      return "sym";
+    case "hash":
+      return "hash";
+    case "mac":
+      return "mac";
+    case "drbg":
+      return "rng";
+    default:
+      return "other";
+  }
+}
+var QUANTUM_VULNERABLE = /* @__PURE__ */ new Set(["kex", "sig", "pke", "cert", "tls-groups", "jwt-asym"]);
+function keySize(c, fam) {
+  const p = c.cryptoProperties?.algorithmProperties?.parameterSetIdentifier;
+  if (fam === "tls-groups" || fam === "tls-suites" || fam === "tls-version") return "n/a (protocol setting)";
+  if (fam === "kem-hybrid") return `ML-KEM-${p ?? kemParam(c.name) ?? "768"} + ${hybridClassical(c.name)}`;
+  if (!p) return "not determined";
+  if (/^X25519$/i.test(c.name ?? "")) return "255-bit curve (Curve25519)";
+  if (/3DES/.test(c.name ?? "")) return `${p}-bit (112-bit effective)`;
+  return `${p}-bit`;
+}
+var kemParam = (name) => /ML-?KEM-?(512|768|1024)/i.exec(name ?? "")?.[1];
+function hybridClassical(name) {
+  const n = name ?? "";
+  if (/^SecP256r1/i.test(n)) return "P-256";
+  if (/^SecP384r1/i.test(n)) return "P-384";
+  if (/^X448/i.test(n)) return "X448";
+  return "X25519";
+}
+function assetOf(c) {
+  const cp = c.cryptoProperties ?? {};
+  return { name: c.name ?? "", assetType: cp.assetType ?? "algorithm", primitive: cp.algorithmProperties?.primitive };
+}
+function purpose(c, fam, title) {
+  switch (fam) {
+    case "kex":
+      return "Key exchange";
+    case "kem-hybrid":
+      return "Key exchange (post-quantum hybrid)";
+    case "tls-groups":
+      return "TLS key exchange";
+    case "tls-suites":
+      return "TLS cipher suite selection";
+    case "tls-version":
+      return "TLS protocol version";
+    case "cert":
+      return "TLS certificate key";
+    case "sig":
+    case "pke":
+      return title ? pqUseLabel(pqUse(assetOf(c), title)) : fam === "sig" ? "Signature" : "Public-key encryption or signature";
+    case "sym":
+      return "Data encryption";
+    case "hash":
+      return "Hashing";
+    case "mac":
+      return "Message authentication";
+    case "rng":
+      return "Token or key generation";
+    case "jwt-asym":
+    case "jwt-hmac":
+      return "Token signing (JWT)";
+    default:
+      return "Not determined";
+  }
+}
+function replacement(kind, c, fam, use) {
+  const cnsa = kind === "cnsa-2";
+  const signing = /signature/i.test(use);
+  const transport = /transport|encryption/i.test(use);
+  switch (fam) {
+    case "kex":
+    case "tls-groups":
+      return cnsa ? "ML-KEM-1024 (FIPS 203)" : "Hybrid X25519MLKEM768 (ML-KEM-768, FIPS 203)";
+    case "kem-hybrid":
+      return cnsa ? "ML-KEM-1024 (FIPS 203)" : "None needed: post-quantum hybrid";
+    case "sig":
+    case "jwt-asym":
+      return cnsa ? "ML-DSA-87 (FIPS 204); LMS or XMSS for software and firmware signing" : "ML-DSA-65 (FIPS 204), alongside the classical signature during the transition";
+    case "pke":
+      if (signing) return cnsa ? "ML-DSA-87 (FIPS 204)" : "ML-DSA-65 (FIPS 204)";
+      if (transport) return cnsa ? "ML-KEM-1024 (FIPS 203)" : "Hybrid ML-KEM-768 (FIPS 203)";
+      return cnsa ? "ML-KEM-1024 for encryption, ML-DSA-87 for signing (FIPS 203, 204)" : "ML-KEM-768 hybrid for encryption, ML-DSA-65 for signing (FIPS 203, 204)";
+    case "cert":
+      return cnsa ? "ML-DSA-87 certificate when your CA issues one; ML-KEM-1024 key exchange" : "Keep the certificate; enable X25519MLKEM768 now, ML-DSA certificates when CAs issue them";
+    case "tls-suites":
+      return cnsa ? "TLS 1.3 with TLS_AES_256_GCM_SHA384" : "Mozilla intermediate list: ECDHE with AES-GCM or ChaCha20-Poly1305";
+    case "tls-version":
+      return cnsa ? "TLS 1.3" : "TLS 1.2 minimum, TLS 1.3 preferred";
+    case "sym":
+      return cnsa ? "AES-256 (GCM)" : "AES-256-GCM";
+    case "hash":
+      return cnsa ? "SHA-384 or SHA-512" : "SHA-256 or stronger";
+    case "mac":
+    case "jwt-hmac":
+      return cnsa ? "HMAC with SHA-384 or SHA-512" : "HMAC-SHA-256 or stronger";
+    case "rng":
+      return "The operating system's CSPRNG";
+    default:
+      return cnsa ? "A CNSA 2.0 algorithm for the same purpose" : "Review";
+  }
+}
+var CNSA_APPROVED = /^(?:ML-KEM-1024|ML-DSA-87|AES-256(?:-GCM)?|SHA-?384|SHA-?512|LMS|XMSS)$/i;
+var CNSA_HYBRID = "Hybrid post-quantum (protects against harvest-now-decrypt-later); not CNSA 2.0 compliant, requires ML-KEM-1024";
+var CNSA_HYBRID_1024 = "Hybrid with ML-KEM-1024; CNSA 2.0 compliant only where NSA has identified the hybrid for this protocol";
+var CNSA_ALGORITHM = "CNSA 2.0 algorithm";
+var CNSA_NOT = "Not a CNSA 2.0 algorithm";
+var CNSA_FIXED_UNVERIFIED = "No longer found; the replacement is not verified as CNSA 2.0";
+var HYBRID_PR_CATEGORY = "pq-key-exchange";
+var KEY_EXCHANGE = /* @__PURE__ */ new Set(["kex", "tls-groups"]);
+var scopeOf3 = (c) => {
+  const s = c.properties?.find((p) => p.name === "keytate:scope")?.value;
+  return s === "advisory" ? "advisory" : s === "non-production" ? "non-production" : "production";
+};
+var ruleOf = (ctx) => (ctx ?? "").replace(/\s+\(.*$/, "");
+function occurrences(cbom) {
+  return (cbom.components ?? []).filter((c) => c.type === "cryptographic-asset").flatMap((c) => (c.evidence?.occurrences ?? []).map((o) => ({ c, location: o.location ?? "", line: o.line ?? 0, rule: ruleOf(o.additionalContext) })));
+}
+var occKey = (o) => `${o.c.name}\0${o.location}\0${o.rule}\0${scopeOf3(o.c)}`;
+function hybridNote(c) {
+  if (family(c) !== "kem-hybrid") return null;
+  const p = c.cryptoProperties?.algorithmProperties?.parameterSetIdentifier ?? kemParam(c.name);
+  return p === "1024" ? CNSA_HYBRID_1024 : CNSA_HYBRID;
+}
+var sameCategory = (a, b) => (a === "pq-kex" ? "pq-key-exchange" : a) === (b === "pq-kex" ? "pq-key-exchange" : b);
+function statusOf(o, scope, ref, actions) {
+  if (scope === "advisory") return { status: "not actioned", reference: "Advisory: informational, never a PR or issue" };
+  if (scope === "non-production") return { status: "not actioned", reference: "Non-production code" };
+  if (!ref) return { status: "not actioned", reference: "" };
+  const open2 = actions.filter((a) => a.state === "open");
+  const pr = open2.find((a) => a.kind === "pr" && sameCategory(a.category, ref.category) && a.fingerprints?.includes(ref.fingerprint));
+  if (pr) return { status: "PR open", reference: `#${pr.number}`, pr };
+  const issue2 = open2.find((a) => a.kind === "issue" && sameCategory(a.category, ref.category) && a.fingerprints?.includes(ref.fingerprint)) ?? // Issues whose fingerprints are not known (hosted rows, or a marker that collapsed a very large set) match by category.
+  open2.find((a) => a.kind === "issue" && a.category === ref.category && (!a.fingerprints || a.fingerprints.some((f) => f.startsWith("set"))));
+  if (issue2) return { status: "issue open", reference: `#${issue2.number}` };
+  return { status: "not actioned", reference: "No PR or issue (fixes off for this repo, or not yet run)" };
+}
+function row(kind, o, title) {
+  const fam = family(o.c);
+  const use = purpose(o.c, fam, title);
+  return {
+    location: o.line ? `${o.location}:${o.line}` : o.location,
+    algorithm: o.c.name ?? "unknown",
+    keySize: keySize(o.c, fam),
+    purpose: use,
+    quantumVulnerable: QUANTUM_VULNERABLE.has(fam) ? "yes" : "no",
+    ...kind === "cnsa-2" ? { cnsaApproved: CNSA_APPROVED.test(o.c.name ?? "") ? "yes" : "no" } : {},
+    replacement: replacement(kind, o.c, fam, use),
+    scope: scopeOf3(o.c),
+    rule: o.rule
+  };
+}
+var SCOPE_ORDER = { production: 0, "non-production": 1, advisory: 2 };
+function buildReport(kind, input) {
+  const info = REPORT_INFO[kind];
+  const refs = new Map(input.findings.map((f) => [`${f.file}\0${f.line}\0${f.ruleId}`, f]));
+  const current = occurrences(input.cbom);
+  const cnsa = kind === "cnsa-2";
+  const rows = current.map((o) => {
+    const ref = refs.get(`${o.location}\0${o.line}\0${o.rule}`);
+    const r = row(kind, o, ref?.title);
+    const { pr, ...st } = statusOf(o, r.scope, ref, input.actions);
+    if (!cnsa) return { ...r, ...st };
+    const hybrid = hybridNote(o.c) ?? (pr && sameCategory(pr.category, HYBRID_PR_CATEGORY) ? CNSA_HYBRID : null);
+    return { ...r, ...st, cnsaStatus: hybrid ?? (r.cnsaApproved === "yes" ? CNSA_ALGORITHM : CNSA_NOT) };
+  });
+  rows.sort((a, b) => SCOPE_ORDER[a.scope] - SCOPE_ORDER[b.scope] || a.location.localeCompare(b.location, "en", { numeric: true }));
+  const fixed = [];
+  if (input.baseline) {
+    const baseRefs = new Map((input.baseline.findings ?? []).map((f) => [`${f.file}\0${f.line}\0${f.ruleId}`, f]));
+    const hybridFiles = new Set(current.filter((o) => hybridNote(o.c)).map((o) => o.location));
+    const now = /* @__PURE__ */ new Map();
+    for (const o of current) now.set(occKey(o), (now.get(occKey(o)) ?? 0) + 1);
+    for (const o of occurrences(input.baseline.cbom)) {
+      const left = now.get(occKey(o)) ?? 0;
+      if (left > 0) {
+        now.set(occKey(o), left - 1);
+        continue;
+      }
+      if (scopeOf3(o.c) !== "production") continue;
+      const r = { ...row(kind, o, void 0), status: "fixed", reference: `No longer found since ${input.baseline.commit.slice(0, 7)}` };
+      if (cnsa) {
+        const ref = baseRefs.get(`${o.location}\0${o.line}\0${o.rule}`);
+        const byHybridPr = !!ref && input.actions.some((a) => a.kind === "pr" && a.state !== "closed" && sameCategory(a.category, HYBRID_PR_CATEGORY) && a.fingerprints?.includes(ref.fingerprint));
+        const hybrid = KEY_EXCHANGE.has(family(o.c)) && (byHybridPr || hybridFiles.has(o.location));
+        r.cnsaStatus = hybrid ? CNSA_HYBRID : CNSA_FIXED_UNVERIFIED;
+      }
+      fixed.push(r);
+    }
+  }
+  const all2 = [...rows, ...fixed];
+  const libraries = (input.cbom.components ?? []).filter((c) => c.type === "library").map((c) => `${c.name}@${c.version}`);
+  const byStatus = { fixed: 0, "PR open": 0, "issue open": 0, "not actioned": 0 };
+  for (const r of all2) byStatus[r.status]++;
+  return {
+    kind,
+    title: info.title,
+    standard: info.standard,
+    repo: input.repo,
+    commit: input.commit,
+    generatedAt: input.generatedAt,
+    cbomTimestamp: input.cbom.metadata?.timestamp ?? null,
+    baseline: input.baseline ? { commit: input.baseline.commit, date: input.baseline.date } : null,
+    rows: all2,
+    libraries,
+    summary: {
+      uses: rows.length,
+      quantumVulnerable: rows.filter((r) => r.quantumVulnerable === "yes").length,
+      byStatus,
+      ...cnsa ? { cnsa: { approved: all2.filter((r) => r.cnsaStatus === CNSA_ALGORITHM).length, hybrid: all2.filter((r) => r.cnsaStatus === CNSA_HYBRID).length } } : {}
+    },
+    intro: INTRO[kind],
+    methodology: methodology(kind, input, libraries.length),
+    disclaimer: DISCLAIMER[kind]
+  };
+}
+var SOURCES = {
+  cnsaFaq: {
+    title: "NSA, Commercial National Security Algorithm Suite 2.0 and Quantum Computing FAQ, Ver. 2.2 (U/OO/6072712-26, PP-26-3194), October 2026",
+    url: "https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0__FAQ_v2.2.PDF"
+  },
+  nsaImmediate: {
+    title: "NSA Cybersecurity Advisory, Immediate Actions to Push Toward Post-Quantum (PP-26-4956), December 2026",
+    url: "https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF"
+  }
+};
+var PCI_12_3_3 = "Cryptographic cipher suites and protocols in use are documented and reviewed at least once every 12 months, including at least the following: an up-to-date inventory of all cryptographic cipher suites and protocols in use, including purpose and where used; active monitoring of industry trends regarding continued viability of all cryptographic cipher suites and protocols in use; a documented strategy to respond to anticipated changes in cryptographic vulnerabilities.";
+var INTRO = {
+  "pci-dss": `PCI DSS v4.0.1 Requirement 12.3.3: "${PCI_12_3_3}" It has been a mandatory, assessed requirement since 31 March 2025. This report covers the cryptography Keytate Fix finds in one repository's code and configuration. It is one input to the 12.3.3 inventory, not an inventory of the whole cardholder data environment.`,
+  "cnsa-2": "NSA's Commercial National Security Algorithm Suite 2.0 (CNSA 2.0) sets the quantum-resistant algorithms for National Security Systems: ML-KEM-1024 for key establishment, ML-DSA-87 for signatures, LMS or XMSS for software and firmware signing, AES-256 for encryption and SHA-384 or SHA-512 for hashing. This report checks every cryptographic use found in one repository against those algorithms. Hybrid groups with ML-KEM-768, which Keytate Fix pull requests add, protect against harvest-now-decrypt-later but are not CNSA 2.0 compliant."
+};
+var DISCLAIMER = {
+  "pci-dss": "Automated inventory, not an audit. Keytate Fix produced this report by static analysis of source code and configuration. It is not a PCI DSS assessment, Report on Compliance, attestation or certification, and it does not by itself satisfy Requirement 12.3.3. It can miss cryptography its rules do not recognise. Your QSA or internal assessor decides compliance.",
+  "cnsa-2": "Automated inventory, not an audit. Keytate Fix produced this report by static analysis of source code and configuration. It is not a CNSA 2.0 compliance determination, an NSA or NIAP validation, or a certification of any kind, and it can miss cryptography its rules do not recognise. Your accrediting authority decides compliance."
+};
+function methodology(kind, input, nLibraries) {
+  const common = [
+    `Source: the CycloneDX 1.6 CBOM Keytate Fix built for ${input.repo} at commit ${input.commit.slice(0, 12)}. One row per place a cryptographic algorithm, protocol setting or key is used. Nothing is executed and no traffic is observed.`,
+    "Quantum-vulnerable: yes when a large quantum computer running Shor's algorithm breaks it (RSA, Diffie-Hellman, elliptic-curve key exchange and signatures, and TLS key exchange or certificates that use only those). Symmetric ciphers and hashes are marked no: Grover's algorithm only halves their strength, which longer keys cover. A no does not mean safe today: RC4, 3DES, ECB and MD5 are broken classically.",
+    `Status: PR open or issue open when a Keytate Fix pull request or issue lists the finding; not actioned when none does (Advisory and non-production rows are informational, and fixes may be off for the repository). ${input.baseline ? `Fixed: listed in the baseline CBOM (commit ${input.baseline.commit.slice(0, 7)}, ${input.baseline.date.slice(0, 10)}) and no longer found; code that was deleted also counts.` : "Fixed: needs a baseline CBOM to compare with; none was given, so no row is marked fixed."}`,
+    `Coverage: cryptography written in this repository's source code, configuration files and Dockerfiles. Not covered: library and runtime defaults the code does not set, infrastructure outside the repository (load balancers, CDNs, HSMs, key management), and third-party services. Rows in tests, fixtures and examples are listed as non-production. Advisory findings outside the post-quantum scope (weak hashes, legacy TLS versions, JWT handling, RSA key sizes) are ${input.advisoryIncluded ? "included and marked Advisory" : "not included: Advisory is off"}. ${nLibraries} cryptographic ${nLibraries === 1 ? "library is" : "libraries are"} listed in the CBOM, not as rows.`
+  ];
+  if (kind === "pci-dss")
+    return [
+      ...common,
+      "Mapping to 12.3.3: the rows are an inventory of the cipher suites, protocols and algorithms in use in this repository, with purpose and where used, for the first item of the requirement. Recommended replacement and status are inputs to the second (monitoring continued viability) and the third (a strategy for responding to anticipated changes). Documenting those, reviewing them at least once every 12 months, and the rest of the cardholder data environment remain yours.",
+      "Scope: Keytate Fix covers cryptography found in code and repository configuration. It is one input to the 12.3.3 inventory, not the whole cardholder data environment: servers, network devices, load balancers, HSMs, payment terminals and third-party services need their own entries.",
+      "Standard: PCI DSS v4.0.1 (June 2024), Requirement 12.3.3. A best practice until 31 March 2025; mandatory and assessed since then."
+    ];
+  return [
+    ...common,
+    `CNSA 2.0 approved: yes only for the algorithms in the CNSA 2.0 table of ${SOURCES.cnsaFaq.title} (${SOURCES.cnsaFaq.url}): AES-256, ML-KEM-1024, ML-DSA-87, SHA-384 or SHA-512, and LMS or XMSS for firmware and software signing.`,
+    `Hybrids: the same FAQ says NSA does not require hybrids, that a system is compliant only when it uses CNSA 2.0 algorithms in an NSA-approved manner, and that only a hybrid NSA has identified is considered CNSA 2.0 compliant. The hybrid groups Keytate Fix pull requests add, X25519MLKEM768 and SecP256r1MLKEM768, use ML-KEM-768, not ML-KEM-1024. Rows fixed or addressed by them, or already using them, say "${CNSA_HYBRID}" and never count as CNSA 2.0.`,
+    `Timeline (the same FAQ, citing CNSSP 15): from 1 January 2027, CNSA 2.0 algorithms are required in all new acquisitions for National Security Systems; by 31 December 2030, equipment and services that cannot support CNSA 2.0 must be phased out unless granted an exception; by 31 December 2031, CNSA 2.0 algorithms are mandated for use. NSM-10 sets 2035 as the goal for quantum resistance. ${SOURCES.nsaImmediate.title} (${SOURCES.nsaImmediate.url}) puts a cryptographic inventory first and asks for TLS 1.3 with post-quantum settings enabled where available. These dates are for National Security Systems; check the guidance that applies to yours.`
+  ];
+}
+var STATUS_LABEL = { fixed: "fixed", "PR open": "PR open", "issue open": "issue open", "not actioned": "not actioned" };
+function columns(kind) {
+  return [
+    { key: "location", header: "Location" },
+    { key: "algorithm", header: "Algorithm" },
+    { key: "keySize", header: "Key size" },
+    { key: "purpose", header: "Purpose" },
+    { key: "quantumVulnerable", header: "Quantum-vulnerable" },
+    ...kind === "cnsa-2" ? [{ key: "cnsaApproved", header: "CNSA 2.0 approved" }, { key: "cnsaStatus", header: "CNSA 2.0 status" }] : [],
+    { key: "replacement", header: kind === "cnsa-2" ? "Recommended replacement (CNSA 2.0)" : "Recommended replacement" },
+    { key: "status", header: "Status" },
+    { key: "reference", header: "Reference" },
+    { key: "scope", header: "Scope" },
+    { key: "rule", header: "Rule" }
+  ];
+}
+function csvField(v) {
+  const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+function reportCsv(r) {
+  const cols = columns(r.kind);
+  const lines7 = [cols.map((c) => csvField(c.header)).join(",")];
+  for (const row2 of r.rows) lines7.push(cols.map((c) => csvField(String(c.key === "status" ? STATUS_LABEL[row2.status] : row2[c.key] ?? ""))).join(","));
+  lines7.push("");
+  const note = (k, v) => lines7.push(`${csvField(k)},${csvField(v)}`);
+  note("Report", `${r.title} (${r.standard})`);
+  note("Repository", r.repo);
+  note("Commit", r.commit);
+  note("Generated", r.generatedAt.toISOString());
+  note("Disclaimer", r.disclaimer);
+  for (const m of r.methodology) note("Methodology", m);
+  return lines7.join("\r\n") + "\r\n";
+}
+var PAGE = { width: 792, height: 612, margin: 36 };
+var INK = 0.1;
+var MUTED = 0.4;
+function pdfColumns(kind) {
+  const scopeNote = (r) => r.scope === "production" ? "" : ` (${r.scope})`;
+  const base = [
+    { header: "Location", width: 150, get: (r) => `${r.location}${scopeNote(r)}`, font: "mono" },
+    { header: "Algorithm", width: 100, get: (r) => r.algorithm },
+    { header: "Key size", width: 62, get: (r) => r.keySize },
+    { header: "Purpose", width: 78, get: (r) => r.purpose },
+    { header: "Quantum- vulnerable", width: 54, get: (r) => r.quantumVulnerable }
+  ];
+  const status = { header: "Status", width: 66, get: (r) => `${STATUS_LABEL[r.status]}${/^#\d+$/.test(r.reference) ? ` ${r.reference}` : ""}` };
+  if (kind === "cnsa-2") return [...base, { header: "CNSA 2.0 status", width: 130, get: (r) => r.cnsaStatus ?? CNSA_NOT }, { header: "Recommended replacement (CNSA 2.0)", width: 120, get: (r) => r.replacement }, status];
+  return [...base, { header: "Recommended replacement", width: 210, get: (r) => r.replacement }, status];
+}
+function reportPdf(r) {
+  const doc = new PdfDoc(PAGE);
+  const { margin } = PAGE;
+  const right = PAGE.width - margin;
+  const textW = right - margin;
+  let y = 0;
+  const newPage = () => {
+    doc.addPage();
+    y = PAGE.height - margin;
+  };
+  const para = (text, opts = {}) => {
+    const size2 = opts.size ?? 9;
+    for (const l of wrap(text, opts.font ?? "regular", size2, textW)) {
+      if (y < margin + 24) newPage();
+      doc.text(margin, y, l, { font: opts.font, size: size2, gray: opts.gray ?? INK });
+      y -= size2 * 1.35;
+    }
+    y -= opts.gap ?? 4;
+  };
+  newPage();
+  doc.text(margin, y - 6, r.title, { font: "bold", size: 18, gray: INK });
+  y -= 26;
+  para(`${r.standard}. Repository ${r.repo} at commit ${r.commit.slice(0, 12)}. Generated ${r.generatedAt.toISOString().slice(0, 16).replace("T", " ")} UTC by Keytate Fix.`, { size: 9, gray: MUTED });
+  const dl = wrap(r.disclaimer, "regular", 8.5, textW - 16);
+  const boxH = dl.length * 11 + 12;
+  doc.rect(margin, y - boxH + 8, textW, boxH, 0.93);
+  let dy = y - 4;
+  for (const l of dl) {
+    doc.text(margin + 8, dy, l, { size: 8.5, gray: INK });
+    dy -= 11;
+  }
+  y -= boxH + 8;
+  para(r.intro, { size: 9 });
+  const s = r.summary;
+  para(
+    `${s.uses} cryptographic ${s.uses === 1 ? "use" : "uses"} found, ${s.quantumVulnerable} quantum-vulnerable. Status: ${s.byStatus["PR open"]} PR open, ${s.byStatus["issue open"]} issue open, ${s.byStatus.fixed} fixed, ${s.byStatus["not actioned"]} not actioned.`,
+    { font: "bold", size: 9, gap: s.cnsa ? 4 : 10 }
+  );
+  if (s.cnsa)
+    para(
+      `CNSA 2.0: ${s.cnsa.approved} ${s.cnsa.approved === 1 ? "use is a" : "uses are"} CNSA 2.0 algorithm${s.cnsa.approved === 1 ? "" : "s"}. ${s.cnsa.hybrid} ${s.cnsa.hybrid === 1 ? "row is" : "rows are"} hybrid post-quantum with ML-KEM-768: protected against harvest-now-decrypt-later, not CNSA 2.0 compliant, which requires ML-KEM-1024.`,
+      { font: "bold", size: 9, gap: 10 }
+    );
+  const cols = pdfColumns(r.kind);
+  const scale = textW / cols.reduce((n2, c) => n2 + c.width, 0);
+  const widths = cols.map((c) => c.width * scale);
+  const size = 7.5;
+  const lineH = 9.2;
+  const header = () => {
+    const lines7 = cols.map((c, i) => wrap(c.header, "bold", size, widths[i] - 6));
+    const h = Math.max(...lines7.map((l) => l.length)) * lineH + 6;
+    doc.rect(margin, y - h, textW, h, 0.88);
+    let x = margin;
+    cols.forEach((_c, i) => {
+      lines7[i].forEach((l, j) => doc.text(x + 3, y - 9 - j * lineH, l, { font: "bold", size, gray: INK }));
+      x += widths[i];
+    });
+    y -= h;
+  };
+  if (!r.rows.length) para("No cryptographic use was found.", { size: 9 });
+  else header();
+  for (const row2 of r.rows) {
+    const cells = cols.map((c, i) => wrap(c.get(row2), c.font ?? "regular", c.font === "mono" ? size - 0.5 : size, widths[i] - 6));
+    const h = Math.max(...cells.map((l) => l.length)) * lineH + 5;
+    if (y - h < margin + 18) {
+      newPage();
+      header();
+    }
+    let x = margin;
+    cells.forEach((lines7, i) => {
+      lines7.forEach((l, j) => doc.text(x + 3, y - 9 - j * lineH, l, { font: cols[i].font, size: cols[i].font === "mono" ? size - 0.5 : size, gray: INK }));
+      x += widths[i];
+    });
+    y -= h;
+    doc.line(margin, y, right, y, { gray: 0.8, width: 0.4 });
+  }
+  y -= 14;
+  if (y < margin + 80) newPage();
+  doc.text(margin, y, "Methodology", { font: "bold", size: 12, gray: INK });
+  y -= 18;
+  for (const m of r.methodology) para(m, { size: 8.5, gap: 5 });
+  if (r.libraries.length) para(`Cryptographic libraries in lockfiles: ${r.libraries.join(", ")}.`, { size: 8.5, gray: MUTED });
+  const n = doc.pageCount;
+  for (let p = 0; p < n; p++) {
+    const foot = `Keytate Fix \xB7 ${REPORT_INFO[r.kind].short} \xB7 ${r.repo} \xB7 Automated inventory, not an audit or certification`;
+    doc.text(margin, margin - 18, foot, { size: 7, gray: MUTED, page: p });
+    const pg = `Page ${p + 1} of ${n}`;
+    doc.text(right - textWidth(pg, "regular", 7), margin - 18, pg, { size: 7, gray: MUTED, page: p });
+  }
+  return doc.bytes({ title: `${r.title}: ${r.repo}`, subject: r.standard, author: "Keytate Fix", date: r.generatedAt });
+}
+
+// src/cli/main.ts
 init_scan();
+init_scope();
 init_types();
 init_rubric();
-import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname as dirname3, join as join3, resolve as resolve2 } from "node:path";
 
 // src/cli/license.ts
 import { createPublicKey, verify } from "node:crypto";
 var LICENSE_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAU2/xidplpX9wemz8shFVs7N5osP93JvuRQ1ZIQY/pFE=
+MCowBQYDK2VwAyEAwHT6BvYvlQd2trFBPPlPwqrcMYFEXfnV3hG+sLvheOc=
 -----END PUBLIC KEY-----
 `;
+var IMPLIED = { report: ["fix"] };
 var PREFIX = "KFX1";
 var b64url = (s) => Buffer.from(s, "base64url");
 function parseLicense(key) {
@@ -19895,7 +22475,7 @@ function verifyLicense(key, need, owner, opts = {}) {
   if (p.v !== 1 || !Array.isArray(p.owners) || !Array.isArray(p.features) || !/^\d{4}-\d{2}-\d{2}$/.test(p.exp)) return { ok: false, reason: "The license key payload is malformed." };
   const today = opts.today ?? (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   if (today > p.exp) return { ok: false, reason: `The license key expired on ${p.exp}.` };
-  if (!p.features.includes(need)) return { ok: false, reason: `The license key does not include "${need}".` };
+  if (!p.features.includes(need) && !(IMPLIED[need] ?? []).some((f) => p.features.includes(f))) return { ok: false, reason: `The license key does not include "${need}".` };
   if (!p.owners.includes("*")) {
     if (!owner) return { ok: false, reason: "Could not tell which GitHub owner this repository belongs to. Pass --owner <login>." };
     if (!p.owners.map((o) => o.toLowerCase()).includes(owner.toLowerCase())) return { ok: false, reason: `The license key is for ${p.owners.join(", ")}, not ${owner}.` };
@@ -19907,8 +22487,10 @@ function verifyLicense(key, need, owner, opts = {}) {
 init_text();
 init_types();
 var LEVEL = { broken: "error", exposed: "warning", quantum: "note" };
-function toSarif(findings, version) {
-  const alerts = findings.filter((f) => f.severity !== "info");
+function toSarif(findings, version, advisoryFindings = []) {
+  const main = findings.filter((f) => f.severity !== "info");
+  const advisory = new Set(advisoryFindings.filter((f) => f.severity !== "info"));
+  const alerts = [...main, ...advisory];
   const ruleIds = [...new Set(alerts.map((f) => f.ruleId))];
   const rules = ruleIds.map((id) => {
     const f = alerts.find((x) => x.ruleId === id);
@@ -19918,8 +22500,8 @@ function toSarif(findings, version) {
       shortDescription: { text: f.title },
       fullDescription: { text: f.detail },
       help: { text: `${f.detail} Fix: ${CATEGORY[f.category]?.short ?? f.category}.` },
-      defaultConfiguration: { level: LEVEL[f.tier] },
-      properties: { tags: ["security", "cryptography", f.category, TIER_LABEL[f.tier]], precision: "high", "security-severity": (Math.max(...alerts.filter((x) => x.ruleId === id).map((x) => x.score)) / 10).toFixed(1) }
+      defaultConfiguration: { level: advisory.has(f) ? "note" : LEVEL[f.tier] },
+      properties: advisory.has(f) ? { tags: ["cryptography", "advisory", f.category], precision: "medium" } : { tags: ["security", "cryptography", f.category, TIER_LABEL[f.tier]], precision: "high", "security-severity": (Math.max(...main.filter((x) => x.ruleId === id).map((x) => x.score)) / 10).toFixed(1) }
     };
   });
   return {
@@ -19932,11 +22514,11 @@ function toSarif(findings, version) {
         results: alerts.map((f) => ({
           ruleId: f.ruleId,
           ruleIndex: ruleIds.indexOf(f.ruleId),
-          level: LEVEL[f.tier],
-          message: { text: `${f.title}. ${TIER_LABEL[f.tier]}, risk ${f.score}/100.` },
+          level: advisory.has(f) ? "note" : LEVEL[f.tier],
+          message: { text: advisory.has(f) ? `${f.title}. Advisory: outside the post-quantum scope, not graded.` : `${f.title}. ${TIER_LABEL[f.tier]}, risk ${f.score}/100.` },
           locations: [{ physicalLocation: { artifactLocation: { uri: f.file, uriBaseId: "%SRCROOT%" }, region: { startLine: f.line } } }],
           partialFingerprints: { "keytateFinding/v1": f.fingerprint },
-          properties: { tier: f.tier, severity: f.severity, score: f.score, contexts: f.contexts, fix: f.fix.kind }
+          properties: advisory.has(f) ? { scope: "advisory", category: f.category } : { tier: f.tier, severity: f.severity, score: f.score, contexts: f.contexts, fix: f.fix.kind }
         }))
       }
     ]
@@ -19945,32 +22527,42 @@ function toSarif(findings, version) {
 
 // src/cli/main.ts
 var CLI_VERSION = "0.1.0";
-var HELP = `keytate-fix ${CLI_VERSION}: find weak and quantum-vulnerable crypto, and fix it safely.
+var HELP = `keytate-fix ${CLI_VERSION}: post-quantum readiness for your code. Finds TLS key exchange without a
+hybrid ML-KEM group, inventories RSA and elliptic-curve cryptography, flags broken ciphers, and fixes what it safely can.
 
 Usage
   keytate-fix scan [path]   Rank findings by risk and write a CycloneDX 1.6 CBOM. Free.
   keytate-fix fix  [path]   Apply safe fixes to the working tree. Never commits. Needs a license.
   keytate-fix pr            Open fix pull requests with GITHUB_TOKEN. Needs a license.
-  keytate-fix license [key] Show what a license key unlocks.
+  keytate-fix report <pci-dss|cnsa-2> [path]
+                            PCI DSS 12.3.3 inventory or CNSA 2.0 readiness report, CSV and PDF. Needs a license.
+  keytate-fix license [key] Show what a license key enables.
 
 Options
   --cbom <file>        CBOM path (default keytate-cbom.json; "-" to skip)
   --sarif <file>       Also write SARIF 2.1.0 for GitHub code scanning
   --json               Print findings as JSON instead of a table
+  --advisory           Also list Advisory findings outside the post-quantum scope (weak hashes, randomness,
+                       TLS verification bypasses, JWT, RSA key sizes). Informational: never graded, fixed or failed on
   --summary <file>     Append a Markdown summary (for $GITHUB_STEP_SUMMARY)
   --fail-on <tier>     Exit 1 if any finding is at this tier or worse: broken, exposed or quantum
-  --categories <list>  fix/pr: only these categories (tls,pq-kex,weak-hash,weak-cipher,randomness,jwt,rsa-key-size)
+  --categories <list>  fix/pr: only these categories (pq-key-exchange,weak-cipher)
   --report <file>      fix: write what changed, with each Data migration section, as Markdown
   --license <key>      License key (or KEYTATE_FIX_LICENSE)
   --owner <login>      GitHub owner of this repo, when it cannot be read from the git remote
   --repo <owner/name>  pr: repository (default GITHUB_REPOSITORY)
   --limit <n>          Rows in the table (default 25; 0 for all)
+  --format <f>         report: csv, pdf or both (default both)
+  --out <path>         report: output path without extension (default keytate-<report>)
+  --baseline <file>    report: an earlier keytate-cbom.json; uses it lists that are gone are marked fixed
+                       report status (PR open, issue open) is read from GitHub when GITHUB_TOKEN and --repo
+                       (or GITHUB_REPOSITORY) are set
 
 Exit codes: 0 ok, 1 --fail-on reached, 2 error, 3 license required or invalid.`;
 function parseArgs(argv) {
   const flags = {};
   const pos = [];
-  const takesValue = /* @__PURE__ */ new Set(["cbom", "sarif", "fail-on", "categories", "report", "license", "owner", "repo", "limit", "summary"]);
+  const takesValue = /* @__PURE__ */ new Set(["cbom", "sarif", "fail-on", "categories", "report", "license", "owner", "repo", "limit", "summary", "format", "out", "baseline"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--")) {
@@ -19980,7 +22572,7 @@ function parseArgs(argv) {
       else flags[k] = true;
     } else pos.push(a);
   }
-  return { cmd: pos[0] ?? "help", path: pos[1] ?? ".", flags };
+  return { cmd: pos[0] ?? "help", path: pos[1] ?? ".", pos: pos.slice(1), flags };
 }
 var Usage = class extends Error {
 };
@@ -20015,9 +22607,10 @@ async function scanCommand(a, io) {
   const grade = gradeRepo(scan.findings);
   const counts = grade.counts;
   const cbomPath = a.flags.cbom === "-" ? null : resolve2(io.cwd, typeof a.flags.cbom === "string" ? a.flags.cbom : "keytate-cbom.json");
-  const cbom = buildCbom({ repo: root, commit: gitHead(root) ?? "working-tree", findings: scan.findings, dependencies: scan.facts.dependencies });
+  const advisory = a.flags.advisory ? scan.advisory ?? [] : null;
+  const cbom = buildCbom({ repo: root, commit: gitHead(root) ?? "working-tree", findings: scan.findings, dependencies: scan.facts.dependencies, nonProduction: scan.nonProduction, ...advisory ? { advisory } : {} });
   if (cbomPath) writeJson(cbomPath, cbom);
-  if (typeof a.flags.sarif === "string") writeJson(resolve2(io.cwd, a.flags.sarif), toSarif(scan.findings, CLI_VERSION));
+  if (typeof a.flags.sarif === "string") writeJson(resolve2(io.cwd, a.flags.sarif), toSarif(scan.findings, CLI_VERSION, advisory ?? []));
   if (typeof a.flags.summary === "string") {
     const top = scan.findings.filter((f) => f.severity !== "info").slice(0, 15);
     const md = [
@@ -20035,11 +22628,18 @@ async function scanCommand(a, io) {
     appendFileSync(resolve2(io.cwd, a.flags.summary), md);
   }
   if (a.flags.json) {
-    io.out(JSON.stringify({ version: CLI_VERSION, grade: grade.grade, counts, filesScanned: scan.filesScanned, findings: scan.findings }, null, 2));
+    io.out(JSON.stringify({ version: CLI_VERSION, grade: grade.grade, counts, filesScanned: scan.filesScanned, findings: scan.findings, ...advisory ? { advisory } : {} }, null, 2));
   } else {
     io.out(`Grade ${grade.grade}: ${REPO_RUBRIC.meaning[grade.grade]}`);
     io.out(`${scan.filesScanned} files, ${counts.broken} broken, ${counts.exposed} exposed, ${counts.quantum} quantum exposed.`);
     for (const l of table(scan.findings, typeof a.flags.limit === "string" ? Number(a.flags.limit) : 25)) io.out(l);
+    const nAdvisory = scan.advisory?.length ?? 0;
+    if (advisory?.length) {
+      io.out(`
+Advisory (${advisory.length}, outside the post-quantum scope; not graded, never fixed):`);
+      for (const f of advisory) io.out(`  ${f.category.padEnd(13)} ${f.title.slice(0, 46).padEnd(46)} ${f.file}:${f.line}`);
+    } else if (nAdvisory && !advisory) io.out(`
+${nAdvisory} Advisory finding(s) outside the post-quantum scope are hidden (--advisory to list them).`);
     if (cbomPath) io.out(`
 CBOM: ${cbomPath} (CycloneDX ${cbom.specVersion}, ${cbom.components.length} components)`);
     if (typeof a.flags.sarif === "string") io.out(`SARIF: ${resolve2(io.cwd, a.flags.sarif)}`);
@@ -20051,8 +22651,9 @@ ${bad.length} finding(s) at or above --fail-on ${a.flags["fail-on"]}.`);
 }
 function categoriesFilter(a) {
   if (typeof a.flags.categories !== "string") return null;
-  const list = a.flags.categories.split(",").map((s) => s.trim()).filter(Boolean);
+  const list = a.flags.categories.split(",").map((s) => s.trim()).filter(Boolean).map((c) => c === "pq-kex" ? "pq-key-exchange" : c);
   for (const c of list) if (!(c in CATEGORY)) throw new Usage(`unknown category ${c}`);
+  for (const c of list) if (isAdvisory({ category: c })) throw new Usage(`${c} is Advisory (outside the post-quantum scope) and is never fixed; fixable categories: ${PR_CATEGORIES.join(", ")}`);
   return new Set(list);
 }
 function license(a, io, need, owner) {
@@ -20067,7 +22668,7 @@ async function fixCommand(a, io) {
   }
   const only = categoriesFilter(a);
   const scan = await scanRepo(root);
-  const plan = await planFixes(scan, { allowPrs: true });
+  const plan = await planFixes(scan, { allowPrs: true, minConfidence: 0 });
   const files = new Map(scan.files.map((f) => [f.path, f]));
   const prs = [];
   for (const category of PR_CATEGORIES) {
@@ -20075,14 +22676,14 @@ async function fixCommand(a, io) {
     const current = [...files.values()];
     const findings = current.flatMap((f) => scanFile(f, scan.facts)).filter((f) => f.category === category);
     if (!findings.some((f) => f.fix.kind === "codemod")) continue;
-    const step = await planFixes({ findings, facts: scan.facts, files: current }, { allowPrs: true });
+    const step = await planFixes({ findings, facts: scan.facts, files: current }, { allowPrs: true, minConfidence: 0 });
     for (const p of step.prs) {
       for (const f of p.files) files.set(f.path, { ...files.get(f.path), content: f.content });
       prs.push(p);
     }
   }
   const report = [`# Keytate Fix: changes applied to the working tree`, ``, `Nothing was committed. Review with \`git diff\`.`, ``];
-  for (const f of files.values()) if (f.content !== scan.files.find((o) => o.path === f.path).content) writeFileSync(join3(root, f.path), f.content);
+  for (const f of files.values()) if (f.content !== scan.files.find((o) => o.path === f.path).content) writeFileSync(join4(root, f.path), f.content);
   for (const p of prs) {
     io.out(`${CATEGORY[p.category].short}: ${p.files.length} file(s), ${p.findings.length} finding(s)${p.formatChanging ? ", format-changing" : ""}`);
     for (const m of p.migrations) io.out(`  Data migration, ${m.subject}: ${m.compat}`);
@@ -20121,6 +22722,49 @@ async function prCommand(a, io) {
   for (const e of r.fixErrors) io.err(`error: ${e}`);
   return r.fixErrors.length ? 2 : failing(r.findings, a.flags["fail-on"]).length ? 1 : 0;
 }
+async function reportCommand(a, io) {
+  const [kind, path] = a.pos;
+  if (!isReportKind(kind)) throw new Usage(`report needs a kind: ${REPORT_KINDS.join(" or ")}`);
+  const format = typeof a.flags.format === "string" ? a.flags.format : "both";
+  if (!["csv", "pdf", "both"].includes(format)) throw new Usage("--format must be csv, pdf or both");
+  const root = resolve2(io.cwd, path ?? ".");
+  const full = typeof a.flags.repo === "string" ? a.flags.repo : io.env.GITHUB_REPOSITORY;
+  const lic = license(a, io, "report", full ? full.split("/")[0] : repoOwner(root, a.flags, io.env));
+  if (!lic.ok) {
+    io.err(lic.reason);
+    return 3;
+  }
+  const scan = await scanRepo(root);
+  const commit = gitHead(root) ?? "working-tree";
+  const advisory = a.flags.advisory ? scan.advisory ?? [] : null;
+  const cbom = buildCbom({ repo: full ?? root, commit, findings: scan.findings, dependencies: scan.facts.dependencies, nonProduction: scan.nonProduction, ...advisory ? { advisory } : {} });
+  let actions = [];
+  if (full && io.env.GITHUB_TOKEN) {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(full)) throw new Usage("--repo must be owner/name");
+    const { GitHub: GitHub2 } = await Promise.resolve().then(() => (init_client(), client_exports));
+    const { openActions: openActions2 } = await Promise.resolve().then(() => (init_ops(), ops_exports));
+    const token = io.env.GITHUB_TOKEN;
+    actions = await openActions2(new GitHub2(async () => token), full);
+  } else io.err("No GITHUB_TOKEN and --repo: status shows only what is fixed against --baseline, not open PRs or issues.");
+  let baseline;
+  if (typeof a.flags.baseline === "string") {
+    const b = JSON.parse(readFileSync(resolve2(io.cwd, a.flags.baseline), "utf8"));
+    if (!Array.isArray(b.components)) throw new Usage("--baseline must be a CycloneDX CBOM written by keytate-fix scan");
+    baseline = { cbom: b, commit: b.metadata?.component?.version ?? "baseline", date: b.metadata?.timestamp ?? "" };
+  }
+  const refs = [...scan.findings, ...scan.nonProduction ?? [], ...advisory ?? []];
+  const report = buildReport(kind, { repo: full ?? root.split("/").pop() ?? root, commit, generatedAt: /* @__PURE__ */ new Date(), cbom, findings: refs, actions, baseline, advisoryIncluded: !!advisory });
+  const base = resolve2(io.cwd, typeof a.flags.out === "string" ? a.flags.out.replace(/\.(csv|pdf)$/i, "") : `keytate-${REPORT_INFO[kind].file}`);
+  mkdirSync(dirname3(base), { recursive: true });
+  if (format !== "pdf") writeFileSync(`${base}.csv`, reportCsv(report));
+  if (format !== "csv") writeFileSync(`${base}.pdf`, reportPdf(report));
+  const s = report.summary;
+  io.out(`${report.title}: ${s.uses} uses, ${s.quantumVulnerable} quantum-vulnerable; ${s.byStatus["PR open"]} PR open, ${s.byStatus["issue open"]} issue open, ${s.byStatus.fixed} fixed, ${s.byStatus["not actioned"]} not actioned.`);
+  if (s.cnsa) io.out(`CNSA 2.0: ${s.cnsa.approved} CNSA 2.0 algorithm uses; ${s.cnsa.hybrid} hybrid post-quantum (ML-KEM-768), not CNSA 2.0 compliant.`);
+  for (const ext of format === "both" ? ["csv", "pdf"] : [format]) io.out(`${ext.toUpperCase()}: ${base}.${ext}`);
+  io.out("Automated inventory, not an audit or certification.");
+  return 0;
+}
 function licenseCommand(a, io) {
   const key = a.path !== "." ? a.path : typeof a.flags.license === "string" ? a.flags.license : io.env.KEYTATE_FIX_LICENSE;
   const parsed = key ? parseLicense(key) : null;
@@ -20144,7 +22788,7 @@ function writeJson(path, value) {
   mkdirSync(dirname3(path), { recursive: true });
   writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
 }
-async function run(argv, io) {
+async function run2(argv, io) {
   const a = parseArgs(argv);
   try {
     if (a.flags.version || a.cmd === "version") {
@@ -20158,6 +22802,8 @@ async function run(argv, io) {
         return await fixCommand(a, io);
       case "pr":
         return await prCommand(a, io);
+      case "report":
+        return await reportCommand(a, io);
       case "license":
         return licenseCommand(a, io);
       case "help":
@@ -20175,4 +22821,4 @@ ${HELP}` : `error: ${e.message.split("\n")[0]}`);
 }
 
 // src/cli/bin.ts
-run(process.argv.slice(2), { out: (s) => process.stdout.write(s + "\n"), err: (s) => process.stderr.write(s + "\n"), env: process.env, cwd: process.cwd() }).then((code2) => process.exit(code2));
+run2(process.argv.slice(2), { out: (s) => process.stdout.write(s + "\n"), err: (s) => process.stderr.write(s + "\n"), env: process.env, cwd: process.cwd() }).then((code2) => process.exit(code2));
