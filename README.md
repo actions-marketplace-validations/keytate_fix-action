@@ -2,7 +2,7 @@
 
 Find weak and quantum-vulnerable cryptography in your repo, get a CycloneDX 1.6 CBOM, and apply safe fixes. Everything runs on your machine or your CI runner. No code leaves it.
 
-The same scanner, codemods and data-migration compatibility paths as the hosted Keytate Fix app. Measured accuracy, including what is not measured yet: [keytate.com/fix/accuracy](https://keytate.com/fix/accuracy).
+This release is built from the Keytate Fix engine as it was on December 3, 2026. The hosted Keytate Fix app has changed since, so its findings and fixes can differ from this release's. The hosted app's measured accuracy is at [keytate.com/fix/accuracy](https://keytate.com/fix/accuracy); those numbers do not cover this release.
 
 ## 30-second quickstart
 
@@ -68,7 +68,7 @@ This prints findings ranked by risk and writes `keytate-cbom.json`. Node 22 or l
 | Command | What it does | License |
 | --- | --- | --- |
 | `keytate-fix scan [path]` | Ranks findings, writes the CBOM, and optionally SARIF (`--sarif`) and a Markdown summary (`--summary`) | Free |
-| `keytate-fix fix [path]` | Applies the safe fixes to your working tree, with compatibility paths for existing data. Never commits; review with `git diff`. `--report fixes.md` writes each fix's Data migration notes | Required |
+| `keytate-fix fix [path]` | Applies the codemods to your working tree, with compatibility paths for existing data. Each change is parsed and re-scanned first; one that fails either check is left out and listed as needing a human. Never commits; review with `git diff`. `--report fixes.md` writes each fix's Data migration notes | Required |
 | `keytate-fix pr` | Opens or updates one pull request per fix category with `GITHUB_TOKEN`. Never merges | Required |
 | `keytate-fix license [key]` | Shows what a key unlocks | Free |
 

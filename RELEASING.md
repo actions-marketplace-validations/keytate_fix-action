@@ -14,7 +14,10 @@ How `keytate/fix-action` goes public and how versions are tagged. Written 2026-1
 ### First release, `v0.1.0`
 
 1. Merge PR #1 (`feat/v0`), then this branch (`launch/public-prep`), into `main`.
-2. Confirm `dist/keytate-fix.mjs` matches the keytate-fix commit the launch ships, and rebuild if not.
+2. Rebuild `dist/keytate-fix.mjs` from the keytate-fix commit the launch ships. Checked 2026-12-08: today's bundle is from `c3d6e19` (December 3), and keytate-fix `main` is 82 commits ahead, with about 4,000 changed lines in `src/engine`. The December 3 bundle opens PRs in seven categories (`tls`, `pq-kex`, `weak-hash`, `weak-cipher`, `randomness`, `jwt`, `rsa-key-size`) with no measured-confidence gate. Hosted `main` opens them only for `pq-key-exchange` and `weak-cipher` at 95% measured confidence or better (`MIN_PR_CONFIDENCE`), and keytate.com sells self-hosted as Fix's "CLI and GitHub Action". After the rebuild:
+   - update the README's "built from the Keytate Fix engine as it was on December 3, 2026" line to the new date;
+   - update the `categories` input in `action.yml` and the README to the rebuilt `PR_CATEGORIES`;
+   - decide in keytate-fix whether the CLI's `fix` command should keep `minConfidence: 0` (on `main` it applies changes the hosted app holds back as issues).
 3. Smoke test on `main`: `node dist/keytate-fix.mjs scan <dir> --cbom /tmp/c.json --sarif /tmp/s.sarif` exits 0 and writes CycloneDX 1.6.
 4. Run the Action once from another repo (keytate/fix-testbed) pinned to the `main` commit sha, with `sarif: true` and a `fail-on`. Check the code-scanning alerts, the `keytate-cbom` artifact and the job summary.
 5. Tag and push:
