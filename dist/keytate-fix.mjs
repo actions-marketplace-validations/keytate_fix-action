@@ -14952,6 +14952,91 @@ function stripComments(src2, lang) {
   }
   return out.join("");
 }
+function stringSpans(src2, lang) {
+  const s = SYNTAX[lang];
+  const spans = [];
+  const push = (a, b) => {
+    if (b > a) spans.push([a, b]);
+  };
+  const template = (i2) => {
+    let seg = i2 + 1;
+    let k = i2 + 1;
+    while (k < src2.length) {
+      const c = src2[k];
+      if (c === "\\") {
+        k += 2;
+        continue;
+      }
+      if (c === "`") {
+        push(seg, k);
+        return k + 1;
+      }
+      if (c === "$" && src2[k + 1] === "{") {
+        push(seg, k);
+        k = interpolation(k + 2);
+        seg = k;
+        continue;
+      }
+      k++;
+    }
+    push(seg, src2.length);
+    return src2.length;
+  };
+  const interpolation = (k) => {
+    let depth = 1;
+    while (k < src2.length) {
+      const c = src2[k];
+      if (c === "`") {
+        k = template(k);
+        continue;
+      }
+      if (c === "'" || c === '"') {
+        const end = skipString(src2, k, c);
+        push(k + 1, Math.max(k + 1, end - 1));
+        k = end;
+        continue;
+      }
+      if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) return k + 1;
+      k++;
+    }
+    return src2.length;
+  };
+  let i = 0;
+  while (i < src2.length) {
+    const ch = src2[i];
+    if (s.triple && (src2.startsWith('"""', i) || src2.startsWith("'''", i))) {
+      const q = src2.slice(i, i + 3);
+      const end = src2.indexOf(q, i + 3);
+      push(i + 3, end === -1 ? src2.length : end);
+      i = end === -1 ? src2.length : end + 3;
+      continue;
+    }
+    if (s.quotes.includes(ch)) {
+      if (lang === "js" && ch === "`") {
+        i = template(i);
+        continue;
+      }
+      const end = skipString(src2, i, ch, isVerbatim(s, src2, i));
+      push(i + 1, src2[end - 1] === ch && end - 1 > i ? end - 1 : end);
+      i = end;
+      continue;
+    }
+    const lc = s.line.find((m) => src2.startsWith(m, i));
+    if (lc) {
+      const end = src2.indexOf("\n", i);
+      i = end === -1 ? src2.length : end;
+      continue;
+    }
+    if (s.block && src2.startsWith(s.block[0], i)) {
+      const end = src2.indexOf(s.block[1], i + s.block[0].length);
+      i = end === -1 ? src2.length : end + s.block[1].length;
+      continue;
+    }
+    i++;
+  }
+  return spans.sort((a, b) => a[0] - b[0]);
+}
 function skipString(src2, i, q, verbatim = false) {
   let k = i + 1;
   if (verbatim) {
@@ -15931,26 +16016,26 @@ function pqRuntime(lang, facts, path, opts = {}) {
       const group = opts.goGroup ?? "X25519MLKEM768";
       const minor = nearest(facts.goMinorByDir, path);
       if (minor != null && minor >= GO_PQ_GROUPS[group]) return { ok: true, declared: `go 1.${minor}` };
-      return { ok: false, declared: minor != null ? `go.mod declares go 1.${minor}` : null, need: group === "X25519MLKEM768" ? NEED.go : NEED.goNist };
+      return { ok: false, declared: minor != null ? `go.mod declares go 1.${minor}` : null, need: group === "X25519MLKEM768" ? PQ_RUNTIME_NEED.go : PQ_RUNTIME_NEED.goNist };
     }
     case "js": {
       const electron = nearest(facts.electronByDir ?? {}, path);
       if (electron != null) return { ok: false, declared: `this is an Electron app (electron ${electron}), whose TLS uses Electron's BoringSSL rather than the declared Node`, need: "an Electron release whose BoringSSL knows X25519MLKEM768; check it, then add the group by hand" };
       const v = nearest(facts.nodeVersionByDir ?? {}, path);
       if (v != null && nodeSupportsPq(v)) return { ok: true, declared: `Node ${nodeLabel(v)}` };
-      return { ok: false, declared: v != null ? `the lowest declared Node version is ${nodeLabel(v)}` : null, need: NEED.js };
+      return { ok: false, declared: v != null ? `the lowest declared Node version is ${nodeLabel(v)}` : null, need: PQ_RUNTIME_NEED.js };
     }
     case "java": {
       const v = nearest(facts.javaMajorByDir ?? {}, path);
       if (v != null && v >= 27) return { ok: true, declared: `Java ${v}` };
-      return { ok: false, declared: v != null ? `the build declares Java ${v}` : null, need: NEED.java };
+      return { ok: false, declared: v != null ? `the build declares Java ${v}` : null, need: PQ_RUNTIME_NEED.java };
     }
     case "caddy": {
       const v = facts.caddyVersion;
       const [maj, min] = (v ?? "0.0").split(".").map(Number);
       if (v && (maj > 2 || maj === 2 && min >= 10)) return { ok: true, declared: `caddy:${v}` };
       if (!v && facts.caddyFloatingTag) return { ok: true, declared: `caddy:${facts.caddyFloatingTag} (a floating tag; it pulls the newest Caddy 2 release, 2.10 or later)` };
-      return { ok: false, declared: v ? `the caddy image is ${v}` : null, need: NEED.caddy };
+      return { ok: false, declared: v ? `the caddy image is ${v}` : null, need: PQ_RUNTIME_NEED.caddy };
     }
     case "nginx":
     case "apache": {
@@ -15958,12 +16043,12 @@ function pqRuntime(lang, facts, path, opts = {}) {
       const one = lang === "nginx" ? facts.nginxImage : facts.apacheImage;
       const all2 = (lang === "nginx" ? facts.nginxImages : facts.apacheImages) ?? (one ? [{ dir: "", tag: one }] : []);
       const built = ((lang === "nginx" ? facts.nginxBuiltDirs : facts.apacheBuiltDirs) ?? []).filter((d) => relatedDir(d, path));
-      if (built.length) return { ok: false, declared: `${built[0] || "the repo root"} builds ${img} itself, so no image tag says which OpenSSL it links`, need: NEED.openssl };
+      if (built.length) return { ok: false, declared: `${built[0] || "the repo root"} builds ${img} itself, so no image tag says which OpenSSL it links`, need: PQ_RUNTIME_NEED.openssl };
       const tags = [...new Set(all2.filter((i) => relatedDir(i.dir, path)).map((i) => i.tag))];
       const has35 = (t) => lang === "nginx" ? nginxTagHasOpenssl35(t) : imageHasOpenssl35(t);
       const old = tags.find((t) => !has35(t));
       if (tags.length && !old) return { ok: true, declared: tags.map((t) => `${img}:${t}`).join(", ") };
-      return { ok: false, declared: old ? `the image ${img}:${old} does not pin an OpenSSL 3.5+ base` : null, need: NEED.openssl };
+      return { ok: false, declared: old ? `the image ${img}:${old} does not pin an OpenSSL 3.5+ base` : null, need: PQ_RUNTIME_NEED.openssl };
     }
     default:
       return { ok: false, declared: null, need: "a TLS library with X25519MLKEM768 (OpenSSL 3.5+)" };
@@ -16001,7 +16086,7 @@ function withPqPath(f) {
   const { path, standard } = pqPath(use, f.language, f.asset?.name);
   return { ...f, data: { ...f.data ?? {}, pqUse: use, pqPath: path, pqStandard: standard }, fix: { kind: "issue", reason: path } };
 }
-var PQ_GROUP, GO_PQ_GROUPS, OPENSSL_NIST, nodeLabel, NEED, USE_LABEL, LIB, pqUseLabel;
+var PQ_GROUP, GO_PQ_GROUPS, OPENSSL_NIST, nodeLabel, PQ_RUNTIME_NEED, USE_LABEL, LIB, pqUseLabel;
 var init_pq = __esm({
   "src/engine/pq.ts"() {
     "use strict";
@@ -16010,7 +16095,7 @@ var init_pq = __esm({
     GO_PQ_GROUPS = { X25519MLKEM768: 24, SecP256r1MLKEM768: 26 };
     OPENSSL_NIST = /^(?:prime256v1|secp256r1|secp384r1|secp521r1|P-256|P-384|P-521)$/i;
     nodeLabel = (v) => v % 1e3 === 999 ? `${Math.floor(v / 1e3)} (latest)` : `${Math.floor(v / 1e3)}.${v % 1e3}`;
-    NEED = {
+    PQ_RUNTIME_NEED = {
       go: "Go 1.24 or later (go.mod `go 1.24`)",
       goNist: "Go 1.26 or later (go.mod `go 1.26`), the first release with tls.SecP256r1MLKEM768, the hybrid group for NIST-only curve lists",
       js: "Node.js 24.5+ or 22.20+ (they bundle OpenSSL 3.5); declare it in package.json `engines.node`, .nvmrc or the node image tag",
@@ -16209,6 +16294,7 @@ var init_facts = __esm({
 });
 
 // src/engine/production.ts
+import { builtinModules } from "node:module";
 import { posix as posix3 } from "node:path";
 function nonProductionPath(path) {
   if (isTestPath(path)) return "test code";
@@ -16224,6 +16310,38 @@ function nonProductionContent(file) {
     if (tag && /^\(?\s*(debug|e2e|integration|tools|example|examples)\s*\)?$/.test(tag.trim())) return `built only with the ${tag.trim()} tag`;
   }
   return null;
+}
+function spansOf(file) {
+  if (spanCache?.content !== file.content || spanCache.language !== file.language) spanCache = { content: file.content, language: file.language, spans: stringSpans(file.content, file.language) };
+  return spanCache.spans;
+}
+function codeOnly(file) {
+  spansOf(file);
+  if (spanCache.masked === void 0) {
+    const out = file.content.split("");
+    for (const [a, b] of spanCache.spans) for (let k = a; k < b; k++) if (out[k] !== "\n") out[k] = " ";
+    spanCache.masked = out.join("");
+  }
+  return spanCache.masked;
+}
+function quotedCode(file, offset, match) {
+  if (!CODE_LANGS.has(file.language) || !CODE_SYNTAX.test(match)) return null;
+  const span = spansOf(file).find(([a, b]) => offset >= a && offset < b);
+  if (!span) return null;
+  const before = file.content.slice(span[0], offset);
+  if (/<script\b/i.test(before)) return null;
+  const opener = file.content.slice(Math.max(0, span[0] - 40), span[0]);
+  if (/\b(?:eval|Function|exec|execScript|runInNewContext|runInThisContext|compile)\s*\(\s*[\w$.]*\s*\(?\s*[`'"]{1,3}$/.test(opener) || /\bnew\s+Function\s*\([^)]*[`'"]{1,3}$/.test(opener)) return null;
+  if (runsLater(codeOnly(file), file.content, span[0])) return null;
+  return "code quoted in a string (data, not run)";
+}
+function runsLater(code2, content, start) {
+  const before = code2.slice(Math.max(0, start - 4e3), start);
+  const decls = [...before.matchAll(/\b(?:const|let|var|final|static|readonly)\s+(?:[\w$<>[\],\s]+\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=(?!=)|^\s*([A-Za-z_$][\w$]*)\s*:?=(?!=)/gm)];
+  const name = decls.at(-1)?.[1] ?? decls.at(-1)?.[2];
+  if (!name) return false;
+  const n = name.replace(/\$/g, "\\$");
+  return new RegExp(`['"](?:-e|--eval|-p|--print|-c)['"]\\s*,\\s*${n}\\b|\\b(?:eval|Function|runInNewContext|runInThisContext|runInContext|compileFunction|execScript|exec|execSync|execFile|execFileSync|spawn|spawnSync|Command|system|popen)\\s*\\(\\s*${n}\\b`).test(content);
 }
 function debugOnlySpans(file) {
   if (file.language !== "csharp") return [];
@@ -16313,6 +16431,54 @@ function publicApi(path, opts) {
   }
   return true;
 }
+function entryPaths(dir, p) {
+  const out = [];
+  const add2 = (v) => {
+    if (typeof v === "string") out.push(posix3.normalize(posix3.join(dir, v)).replace(/^\.\//, ""));
+    else if (v && typeof v === "object") for (const x of Object.values(v)) add2(x);
+  };
+  for (const k of ["main", "module", "browser", "bin", "exports"]) add2(p[k]);
+  return out;
+}
+function jsPackage(dir, content) {
+  try {
+    const p = JSON.parse(content);
+    const keys = (k) => p[k] && typeof p[k] === "object" ? Object.keys(p[k]) : [];
+    return { dir, dependencies: keys("dependencies"), devDependencies: keys("devDependencies"), peerDependencies: keys("peerDependencies"), optionalDependencies: keys("optionalDependencies"), entries: entryPaths(dir, p) };
+  } catch {
+    return null;
+  }
+}
+function packageOf(spec) {
+  if (/^(\.|\/|node:|#|~\/|@\/)/.test(spec)) return null;
+  if (NODE_BUILTINS.has(spec) || NODE_BUILTINS.has(spec.split("/")[0])) return null;
+  const parts = spec.split("/");
+  if (spec.startsWith("@")) return parts.length >= 2 && parts[1] ? `${parts[0]}/${parts[1]}` : null;
+  return parts[0] || null;
+}
+function devOnlyFiles(all2, packages) {
+  const out = /* @__PURE__ */ new Map();
+  const owners = [...packages].sort((a, b) => b.dir.length - a.dir.length);
+  const entries = new Set(packages.flatMap((p) => p.entries));
+  for (const f of all2) {
+    if (f.language !== "js" || entries.has(f.path)) continue;
+    const pkg = owners.find((p) => p.dir === "" || f.path.startsWith(`${p.dir}/`));
+    if (!pkg || !pkg.dependencies.length) continue;
+    const runtime = /* @__PURE__ */ new Set([...pkg.dependencies, ...pkg.peerDependencies, ...pkg.optionalDependencies]);
+    const dev = new Set(pkg.devDependencies.filter((d) => !runtime.has(d) && !d.startsWith("@types/") && !RUNTIME_PROVIDED(d)));
+    if (!dev.size) continue;
+    const code2 = f.content;
+    for (const m of code2.matchAll(/^\s*import\s+(type\s+)?(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/gm)) {
+      if (m[1]) continue;
+      const name = packageOf(m[2] ?? m[3] ?? m[4] ?? "");
+      if (name && dev.has(name)) {
+        out.set(f.path, `development tooling (imports ${name}, a devDependency)`);
+        break;
+      }
+    }
+  }
+  return out;
+}
 function testOnlyFiles(all2, nonProd, goModules, isPublic = () => false) {
   const paths = new Set(all2.map((f) => f.path));
   const importers = /* @__PURE__ */ new Map();
@@ -16395,6 +16561,10 @@ function splitNonProduction(findings, files, fileReason) {
   const production = [];
   const nonProduction = [];
   for (const f of findings) {
+    if (f.nonProduction) {
+      nonProduction.push(f);
+      continue;
+    }
     const whole = fileReason.get(f.file);
     if (whole) {
       nonProduction.push({ ...f, nonProduction: whole });
@@ -16418,11 +16588,12 @@ function splitNonProduction(findings, files, fileReason) {
   }
   return { production, nonProduction };
 }
-var NON_PROD_DIR, NON_PROD_FILE, DIRECTIVE, JS_EXT, QUOTE, WORD;
+var NON_PROD_DIR, NON_PROD_FILE, CODE_LANGS, CODE_SYNTAX, spanCache, DIRECTIVE, JS_EXT, RUNTIME_PROVIDED, NODE_BUILTINS, QUOTE, WORD;
 var init_production = __esm({
   "src/engine/production.ts"() {
     "use strict";
     init_files();
+    init_source();
     NON_PROD_DIR = [
       [/(^|\/)(testdata|test-data|fixtures?|__fixtures__|__mocks__|mocks?|stubs|fakes)\//i, "test data or mocks"],
       [/(^|\/)(examples?|samples?|_examples|demos?|sandbox(es)?|playground|tutorials?)\//i, "example, sample or sandbox code"],
@@ -16433,15 +16604,24 @@ var init_production = __esm({
       [/(^|\/)test[-_]?suites?\//i, "integration test suites"],
       [/(^|\/)(benchmarks?|bench)\//i, "benchmarks"],
       [/(^|\/)(cmd|commands?|tools?)\/(?:[^/]+\/)*[\w-]*(debug|diag|diagnostics?)[\w-]*(\/|\.\w+$)/i, "debug-only tool"],
-      [/(^|\/)(hack|devtools?|dev-tools)\//i, "development tooling"]
+      [/(^|\/)(hack|devtools?|dev-tools)\//i, "development tooling"],
+      [/(^|\/)(simulators?|simulations?)\//i, "simulator for dry runs and tests"]
     ];
     NON_PROD_FILE = [
       [/(^|\/)(mock_[^/]+|[^/]+_mocks?|[^/]+\.mocks?|[^/]+[-_.]fake)\.\w+$/i, "test mocks"],
       [/(^|\/)[^/]+\.(stories|story|fixture|fixtures|example|sample)\.[cm]?[jt]sx?$/i, "example or story file"],
-      [/(^|\/)[^/]+_(examples?|benchmark)_?\w*\.go$/i, "example or benchmark file"]
+      [/(^|\/)[^/]+_(examples?|benchmark)_?\w*\.go$/i, "example or benchmark file"],
+      // A simulated world for dry runs and tests (fake API servers, a fake GitHub App). Not a bare "sim": telecom code
+      // names SIM card handling that way, and that is production cryptography.
+      [/(^|\/)([\w-]+[-_.])?(simulator|simulation)([-_.][\w-]+)?\.\w+$/i, "simulator for dry runs and tests"]
     ];
+    CODE_LANGS = /* @__PURE__ */ new Set(["js", "python", "go", "java", "csharp"]);
+    CODE_SYNTAX = /[A-Za-z_$][\w$]*\s*(?:\(|=(?![=>])|:\s*[\'"`[{(]|:\s+\S)|[A-Za-z_$][\w$]*\.[A-Za-z_$]/;
+    spanCache = null;
     DIRECTIVE = /(?:\/\/|#|\/\*|--|<!--)\s*(?:nolint(?::[\w,-]+)?|#?\s*nosec(?:\s+[A-Z]\d+(?:\s*,\s*[A-Z]\d+)*)?|eslint-disable(?:-next-line|-line)?(?:\s+[@\w/,\s-]+?)?(?=\s+--|\s*$|\s*\*\/)|noqa(?::\s*[A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*)?|NOSONAR|nosemgrep(?::\s*[\w.,-]+)?|lgtm(?:\s*\[[^\]]*\])?|codeql\[[^\]]*\]|pragma:\s*allowlist\s+secret|#?pragma\s+warning\s+disable\s+[\w,\s]+?(?=\s*\/\/))/i;
     JS_EXT = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", "/index.ts", "/index.tsx", "/index.js", "/index.mjs"];
+    RUNTIME_PROVIDED = (name) => name === "electron" || name.startsWith("@electron/");
+    NODE_BUILTINS = new Set(builtinModules.flatMap((m) => [m, m.split("/")[0]]));
     QUOTE = /* @__PURE__ */ new Set(["'", '"', "`"]);
     WORD = /\w/;
   }
@@ -17980,6 +18160,8 @@ function scanFile(file, facts) {
       file,
       compat ? { ...raw, fix: { kind: "issue", reason: `A comment by this pin describes it as a compatibility workaround ("${compat}"). Adding the hybrid group changes the handshake those peers see, so it is not changed automatically: test against them, then put ${String(raw.data?.pqGroup ?? "X25519MLKEM768")} first in the list and keep the rest.` } } : raw
     );
+    const quoted = quotedCode(file, raw.offset, raw.match);
+    if (quoted) f.nonProduction = quoted;
     const key = `${raw.ruleId}:${raw.offset}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -18009,9 +18191,12 @@ async function scanRepo(root, opts = {}) {
   }
   const publishedJsDirs = [];
   const unpublishedJsDirs = [];
+  const jsPackages = [];
   for (const f of walked.facts) {
     if (posix4.basename(f.path) !== "package.json") continue;
     const dir = posix4.dirname(f.path) === "." ? "" : posix4.dirname(f.path);
+    const deps = jsPackage(dir, f.content);
+    if (deps) jsPackages.push(deps);
     try {
       const pkg = JSON.parse(f.content);
       (!pkg.private && (pkg.main || pkg.exports || pkg.module || pkg.bin) ? publishedJsDirs : unpublishedJsDirs).push(dir);
@@ -18021,6 +18206,7 @@ async function scanRepo(root, opts = {}) {
   }
   const pythonLibrary = walked.facts.some((f) => /^(setup\.py|setup\.cfg|pyproject\.toml)$/.test(f.path) && (f.path !== "pyproject.toml" || /^\[(project|tool\.poetry)\]/m.test(f.content)));
   const isPublic = (p) => publicApi(p, { publishedJsDirs, unpublishedJsDirs, pythonLibrary });
+  for (const [path, why] of devOnlyFiles(walked.files, jsPackages)) if (!reason.has(path)) reason.set(path, why);
   for (const [path, why] of testOnlyFiles(walked.files, new Set(reason.keys()), goModules, isPublic)) reason.set(path, why);
   const production = walked.files.filter((f) => !reason.has(f.path));
   const facts = collectFacts(production, walked.facts);
@@ -20140,6 +20326,9 @@ var init_confidence = __esm({
       // issues (2 clients, 7 not provably server-side). nginx (ssl_ecdh_curve is server-only), Caddy and Node are unchanged.
       // 2026-12-07, cross-file detection (`sides --full`): no measured Go PR changes (two unknowns became clients), so 24/24.
       // 2026-12-07, release accuracy-2026-12-07: scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
+      // 2026-12-08, release (manual): scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
+      // 2026-12-08, release (manual): scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
+      // 2026-12-09, release v0.1.0: scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
       "jwt:js": { prs: 3, ok: 2 },
       "pq-key-exchange:caddy": { prs: 3, ok: 3 },
       "pq-key-exchange:go": { prs: 24, ok: 24 },

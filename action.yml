@@ -1,5 +1,5 @@
 name: Keytate Fix
-description: Post-quantum readiness on your runner. Flags classical TLS key exchange and broken ciphers, inventories RSA and elliptic-curve crypto in a CBOM, opens safe fix PRs.
+description: Post-quantum readiness in CI: flags classical TLS key exchange and broken ciphers, writes a CBOM, opens safe fix PRs.
 author: Keytate
 branding:
   icon: lock
