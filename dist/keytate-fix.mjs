@@ -16016,26 +16016,26 @@ function pqRuntime(lang, facts, path, opts = {}) {
       const group = opts.goGroup ?? "X25519MLKEM768";
       const minor = nearest(facts.goMinorByDir, path);
       if (minor != null && minor >= GO_PQ_GROUPS[group]) return { ok: true, declared: `go 1.${minor}` };
-      return { ok: false, declared: minor != null ? `go.mod declares go 1.${minor}` : null, need: group === "X25519MLKEM768" ? NEED.go : NEED.goNist };
+      return { ok: false, declared: minor != null ? `go.mod declares go 1.${minor}` : null, need: group === "X25519MLKEM768" ? PQ_RUNTIME_NEED.go : PQ_RUNTIME_NEED.goNist };
     }
     case "js": {
       const electron = nearest(facts.electronByDir ?? {}, path);
       if (electron != null) return { ok: false, declared: `this is an Electron app (electron ${electron}), whose TLS uses Electron's BoringSSL rather than the declared Node`, need: "an Electron release whose BoringSSL knows X25519MLKEM768; check it, then add the group by hand" };
       const v = nearest(facts.nodeVersionByDir ?? {}, path);
       if (v != null && nodeSupportsPq(v)) return { ok: true, declared: `Node ${nodeLabel(v)}` };
-      return { ok: false, declared: v != null ? `the lowest declared Node version is ${nodeLabel(v)}` : null, need: NEED.js };
+      return { ok: false, declared: v != null ? `the lowest declared Node version is ${nodeLabel(v)}` : null, need: PQ_RUNTIME_NEED.js };
     }
     case "java": {
       const v = nearest(facts.javaMajorByDir ?? {}, path);
       if (v != null && v >= 27) return { ok: true, declared: `Java ${v}` };
-      return { ok: false, declared: v != null ? `the build declares Java ${v}` : null, need: NEED.java };
+      return { ok: false, declared: v != null ? `the build declares Java ${v}` : null, need: PQ_RUNTIME_NEED.java };
     }
     case "caddy": {
       const v = facts.caddyVersion;
       const [maj, min] = (v ?? "0.0").split(".").map(Number);
       if (v && (maj > 2 || maj === 2 && min >= 10)) return { ok: true, declared: `caddy:${v}` };
       if (!v && facts.caddyFloatingTag) return { ok: true, declared: `caddy:${facts.caddyFloatingTag} (a floating tag; it pulls the newest Caddy 2 release, 2.10 or later)` };
-      return { ok: false, declared: v ? `the caddy image is ${v}` : null, need: NEED.caddy };
+      return { ok: false, declared: v ? `the caddy image is ${v}` : null, need: PQ_RUNTIME_NEED.caddy };
     }
     case "nginx":
     case "apache": {
@@ -16043,12 +16043,12 @@ function pqRuntime(lang, facts, path, opts = {}) {
       const one = lang === "nginx" ? facts.nginxImage : facts.apacheImage;
       const all2 = (lang === "nginx" ? facts.nginxImages : facts.apacheImages) ?? (one ? [{ dir: "", tag: one }] : []);
       const built = ((lang === "nginx" ? facts.nginxBuiltDirs : facts.apacheBuiltDirs) ?? []).filter((d) => relatedDir(d, path));
-      if (built.length) return { ok: false, declared: `${built[0] || "the repo root"} builds ${img} itself, so no image tag says which OpenSSL it links`, need: NEED.openssl };
+      if (built.length) return { ok: false, declared: `${built[0] || "the repo root"} builds ${img} itself, so no image tag says which OpenSSL it links`, need: PQ_RUNTIME_NEED.openssl };
       const tags = [...new Set(all2.filter((i) => relatedDir(i.dir, path)).map((i) => i.tag))];
       const has35 = (t) => lang === "nginx" ? nginxTagHasOpenssl35(t) : imageHasOpenssl35(t);
       const old = tags.find((t) => !has35(t));
       if (tags.length && !old) return { ok: true, declared: tags.map((t) => `${img}:${t}`).join(", ") };
-      return { ok: false, declared: old ? `the image ${img}:${old} does not pin an OpenSSL 3.5+ base` : null, need: NEED.openssl };
+      return { ok: false, declared: old ? `the image ${img}:${old} does not pin an OpenSSL 3.5+ base` : null, need: PQ_RUNTIME_NEED.openssl };
     }
     default:
       return { ok: false, declared: null, need: "a TLS library with X25519MLKEM768 (OpenSSL 3.5+)" };
@@ -16086,7 +16086,7 @@ function withPqPath(f) {
   const { path, standard } = pqPath(use, f.language, f.asset?.name);
   return { ...f, data: { ...f.data ?? {}, pqUse: use, pqPath: path, pqStandard: standard }, fix: { kind: "issue", reason: path } };
 }
-var PQ_GROUP, GO_PQ_GROUPS, OPENSSL_NIST, nodeLabel, NEED, USE_LABEL, LIB, pqUseLabel;
+var PQ_GROUP, GO_PQ_GROUPS, OPENSSL_NIST, nodeLabel, PQ_RUNTIME_NEED, USE_LABEL, LIB, pqUseLabel;
 var init_pq = __esm({
   "src/engine/pq.ts"() {
     "use strict";
@@ -16095,7 +16095,7 @@ var init_pq = __esm({
     GO_PQ_GROUPS = { X25519MLKEM768: 24, SecP256r1MLKEM768: 26 };
     OPENSSL_NIST = /^(?:prime256v1|secp256r1|secp384r1|secp521r1|P-256|P-384|P-521)$/i;
     nodeLabel = (v) => v % 1e3 === 999 ? `${Math.floor(v / 1e3)} (latest)` : `${Math.floor(v / 1e3)}.${v % 1e3}`;
-    NEED = {
+    PQ_RUNTIME_NEED = {
       go: "Go 1.24 or later (go.mod `go 1.24`)",
       goNist: "Go 1.26 or later (go.mod `go 1.26`), the first release with tls.SecP256r1MLKEM768, the hybrid group for NIST-only curve lists",
       js: "Node.js 24.5+ or 22.20+ (they bundle OpenSSL 3.5); declare it in package.json `engines.node`, .nvmrc or the node image tag",
@@ -20328,6 +20328,7 @@ var init_confidence = __esm({
       // 2026-12-07, release accuracy-2026-12-07: scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
       // 2026-12-08, release (manual): scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
       // 2026-12-08, release (manual): scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
+      // 2026-12-09, release v0.1.0: scripts/release-eval.ts reran the tuned sets gate-off (docs/accuracy.json).
       "jwt:js": { prs: 3, ok: 2 },
       "pq-key-exchange:caddy": { prs: 3, ok: 3 },
       "pq-key-exchange:go": { prs: 24, ok: 24 },
