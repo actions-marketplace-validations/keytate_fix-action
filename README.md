@@ -2,7 +2,7 @@
 
 Post-quantum readiness for your repo: find TLS key exchange pinned to classical groups and broken ciphers, inventory the RSA and elliptic-curve use in your code in a CycloneDX 1.6 CBOM, and apply safe fixes. Everything runs on your machine or your CI runner. No code leaves it.
 
-The same scanner, codemods and data-migration compatibility paths as the hosted Keytate Fix app.
+The same scanner and codemods as the hosted Keytate Fix app. The hosted app opens a pull request only for fixes that passed its measured-confidence gate. The CLI's `fix` command applies codemods without that gate, so review its changes before you commit them.
 
 ## 30-second quickstart
 
