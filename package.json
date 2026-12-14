@@ -11,6 +11,6 @@
   "type": "module",
   "bin": { "keytate-fix": "dist/keytate-fix.mjs" },
   "files": ["dist/keytate-fix.mjs", "action.yml"],
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=22" },
   "publishConfig": { "access": "public" }
 }

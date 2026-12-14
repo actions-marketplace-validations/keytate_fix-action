@@ -30,10 +30,10 @@ You get code-scanning alerts, a `keytate-cbom` artifact with the CBOM, SARIF and
 **On your machine.**
 
 ```sh
-npx keytate-fix scan
+npx -y github:keytate/fix-action scan
 ```
 
-This prints findings ranked by risk and writes `keytate-cbom.json`. Use Node 22, the version the Action itself runs on. Before the npm release, use `npx -y github:keytate/fix-action scan`.
+This prints findings ranked by risk and writes `keytate-cbom.json`. Node 22 or later, the version the Action itself runs on.
 
 ## Action inputs
 
