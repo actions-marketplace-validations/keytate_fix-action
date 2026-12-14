@@ -1,0 +1,109 @@
+name: Keytate Fix
+description: Post-quantum readiness in CI: flags classical TLS key exchange and broken ciphers, writes a CBOM, opens safe fix PRs.
+author: Keytate
+branding:
+  icon: lock
+  color: black
+
+inputs:
+  path:
+    description: Directory to scan.
+    default: "."
+  fail-on:
+    description: "Fail the job when a finding is at this tier or worse: broken, exposed or quantum. Empty never fails."
+    default: ""
+  sarif:
+    description: Upload findings to GitHub code scanning (needs security-events write; private repos also need actions read and GitHub Code Security). If the upload fails the job continues and the SARIF file is still in the artifact.
+    default: "true"
+  cbom-artifact:
+    description: Name of the artifact holding the CycloneDX CBOM, the SARIF file and the findings JSON. Empty to skip.
+    default: keytate-cbom
+  pr:
+    description: Open or update fix pull requests with this workflow's token. Needs a license key.
+    default: "false"
+  categories:
+    description: "Only these fix categories in PR mode, comma separated: pq-key-exchange, weak-cipher (pq-kex is accepted as the old name of pq-key-exchange)."
+    default: ""
+  advisory:
+    description: "Also list Advisory findings outside the post-quantum scope (weak hashes, randomness, TLS verification bypasses, JWT, RSA key sizes) in the CBOM, SARIF (as notes) and findings JSON. Informational only: never graded, never fixed, never fails the job."
+    default: "false"
+  license:
+    description: Keytate Fix license key (KFX1...). Needed for PR mode only. Store it as a secret.
+    default: ""
+  token:
+    description: Token for PR mode. The workflow's GITHUB_TOKEN is enough (contents, pull-requests and issues write).
+    default: ${{ github.token }}
+
+outputs:
+  grade:
+    description: Repository grade, A to F.
+    value: ${{ steps.scan.outputs.grade }}
+  findings:
+    description: Number of findings that are not informational.
+    value: ${{ steps.scan.outputs.findings }}
+  sarif-file:
+    description: Path to the SARIF 2.1.0 file on the runner.
+    value: ${{ steps.scan.outputs.sarif-file }}
+  cbom-file:
+    description: Path to the CycloneDX 1.6 CBOM on the runner.
+    value: ${{ steps.scan.outputs.cbom-file }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+
+    - id: scan
+      shell: bash
+      env:
+        KF_PATH: ${{ inputs.path }}
+        KF_FAIL_ON: ${{ inputs.fail-on }}
+        KF_ADVISORY: ${{ inputs.advisory }}
+      run: |
+        set +e
+        out="$RUNNER_TEMP/keytate-fix"
+        mkdir -p "$out"
+        node "$GITHUB_ACTION_PATH/dist/keytate-fix.mjs" scan "$KF_PATH" \
+          --cbom "$out/keytate-cbom.json" --sarif "$out/keytate.sarif" \
+          --summary "$GITHUB_STEP_SUMMARY" --json ${KF_FAIL_ON:+--fail-on "$KF_FAIL_ON"} \
+          $( [ "$KF_ADVISORY" = "true" ] && echo --advisory ) > "$out/keytate-findings.json"
+        code=$?
+        set -e
+        if [ "$code" -ge 2 ]; then echo "::error::Keytate Fix scan failed (exit $code)"; exit "$code"; fi
+        node -e 'const d=require(process.argv[1]); const n=d.findings.filter(f=>f.severity!=="info").length; console.log(`grade=${d.grade}\nfindings=${n}`)' "$out/keytate-findings.json" >> "$GITHUB_OUTPUT"
+        echo "sarif-file=$out/keytate.sarif" >> "$GITHUB_OUTPUT"
+        echo "cbom-file=$out/keytate-cbom.json" >> "$GITHUB_OUTPUT"
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+
+    - if: inputs.sarif == 'true'
+      uses: github/codeql-action/upload-sarif@v4
+      continue-on-error: true
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: keytate-fix
+
+    - if: inputs.cbom-artifact != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.cbom-artifact }}
+        path: |
+          ${{ steps.scan.outputs.cbom-file }}
+          ${{ steps.scan.outputs.sarif-file }}
+          ${{ runner.temp }}/keytate-fix/keytate-findings.json
+        if-no-files-found: error
+
+    - if: inputs.pr == 'true'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.token }}
+        KEYTATE_FIX_LICENSE: ${{ inputs.license }}
+        KF_CATEGORIES: ${{ inputs.categories }}
+      run: node "$GITHUB_ACTION_PATH/dist/keytate-fix.mjs" pr --repo "$GITHUB_REPOSITORY" ${KF_CATEGORIES:+--categories "$KF_CATEGORIES"}
+
+    - if: steps.scan.outputs.exit-code == '1'
+      shell: bash
+      run: |
+        echo "::error::Keytate Fix found findings at or above fail-on (${{ inputs.fail-on }})."
+        exit 1
