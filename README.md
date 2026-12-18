@@ -69,7 +69,7 @@ This prints findings ranked by risk and writes `keytate-cbom.json`. Node 22 or l
 | Command | What it does | License |
 | --- | --- | --- |
 | `keytate-fix scan [path]` | Ranks findings, writes the CBOM, and optionally SARIF (`--sarif`) and a Markdown summary (`--summary`) | Free |
-| `keytate-fix fix [path]` | Applies the safe fixes to your working tree. Never commits; review with `git diff`. Weak ciphers are never applied: `--report fixes.md` writes them as issues with the checked suggested change | Required |
+| `keytate-fix fix [path]` | Applies fixes to your working tree. Each one must parse and clear its finding on a re-scan. Never commits; review with `git diff`. Weak ciphers are never applied: `--report fixes.md` writes them as issues with the checked suggested change | Required |
 | `keytate-fix pr` | Opens or updates one pull request per fix category with `GITHUB_TOKEN`. Never merges | Required |
 | `keytate-fix report <pci-dss\|cnsa-2> [path]` | PCI DSS 12.3.3 cryptographic inventory or CNSA 2.0 post-quantum readiness report, as CSV and PDF (`--format`, `--out`). Status comes from your Keytate Fix PRs and issues when `GITHUB_TOKEN` and `--repo` are set; `--baseline old-cbom.json` marks what is gone as fixed. An automated inventory, not an audit or certification | Required |
 | `keytate-fix license [key]` | Shows what a key enables | Free |
